@@ -1,9 +1,11 @@
 #include "board.h"
 #include "board_config.h"
 #include "driver/gpio.h"
+#include "driver/rtc_io.h"
 #include "driver/i2c_master.h"
 #include "driver/ledc.h"
 #include "driver/spi_master.h"
+#include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
@@ -11,15 +13,19 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_sleep.h"
+#include "esp_system.h"
+#include "esp_wifi.h"
+#include "power_timers.h"
 #include "esp_timer.h"
 #include "freertos/semphr.h"
+#include <stdatomic.h>
 
 static const char *TAG = "panel";
 static esp_lcd_panel_handle_t panel;
 static SemaphoreHandle_t ready;
 static uint16_t *pixels;
 static i2c_master_dev_handle_t touch;
-static adc_oneshot_unit_handle_t meter;
+static void power_monitor_init(void);
 
 uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -46,7 +52,7 @@ void panel_draw(const gb_screen_t *screen)
 
 void panel_brightness(int percent)
 {
-    unsigned duty = 1023 * (100-percent)/100;
+    unsigned duty = GB_PWM_DUTY(percent);
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
@@ -66,17 +72,26 @@ static void touch_init(void)
     if (i2c_master_bus_add_device(bus, &dev, &touch) != ESP_OK) touch = NULL;
 }
 
+// Match this BOX's previous 2.4.2 boot configuration. Preload HIGH before
+// enabling output so the transition does not request power-off. GPIO41 is
+// not a verified charge indicator. No persistent pin hold across a reboot.
+static esp_err_t box_power_init(void)
+{
+    ESP_RETURN_ON_ERROR(rtc_gpio_init(GPIO_NUM_3), TAG, "RTC3");
+    ESP_RETURN_ON_ERROR(rtc_gpio_set_level(GPIO_NUM_3, 1), TAG, "RTC3 high");
+    ESP_RETURN_ON_ERROR(rtc_gpio_set_direction(GPIO_NUM_3, RTC_GPIO_MODE_OUTPUT_ONLY), TAG, "RTC3 out");
+    return ESP_OK;
+}
+
 esp_err_t panel_init(void)
 {
+    ESP_RETURN_ON_ERROR(box_power_init(), TAG, "BOX power");
+    ESP_LOGI(TAG, "BOX RTC3 configured high, reset=%d", (int)esp_reset_reason());
     gpio_config_t input = {.pin_bit_mask=1ULL<<PIN_BOOT_BUTTON, .mode=GPIO_MODE_INPUT, .pull_up_en=1};
     ESP_RETURN_ON_ERROR(gpio_config(&input), TAG, "button");
-    input.pin_bit_mask = 1ULL<<PIN_CHARGING;
-    input.pull_up_en = 0;
-    ESP_RETURN_ON_ERROR(gpio_config(&input), TAG, "charge");
-    adc_oneshot_unit_init_cfg_t unit = {.unit_id=ADC_UNIT_1};
-    adc_oneshot_chan_cfg_t channel = {.atten=ADC_ATTEN_DB_12, .bitwidth=ADC_BITWIDTH_12};
-    ESP_RETURN_ON_ERROR(adc_oneshot_new_unit(&unit, &meter), TAG, "ADC");
-    ESP_RETURN_ON_ERROR(adc_oneshot_config_channel(meter, ADC_CHANNEL_0, &channel), TAG, "ADC channel");
+    input.pin_bit_mask = 1ULL<<PIN_TP_INT;
+    ESP_RETURN_ON_ERROR(gpio_config(&input), TAG, "touch interrupt");
+    power_monitor_init();
     ready = xSemaphoreCreateBinary();
     pixels = heap_caps_malloc(240*240*2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!ready || !pixels) return ESP_ERR_NO_MEM;
@@ -98,23 +113,98 @@ esp_err_t panel_init(void)
     ledc_timer_config_t timer = {.speed_mode=LEDC_LOW_SPEED_MODE,.timer_num=LEDC_TIMER_0,
         .duty_resolution=LEDC_TIMER_10_BIT,.freq_hz=5000,.clk_cfg=LEDC_AUTO_CLK};
     ledc_channel_config_t light = {.speed_mode=LEDC_LOW_SPEED_MODE,.channel=LEDC_CHANNEL_0,
-        .timer_sel=LEDC_TIMER_0,.gpio_num=PIN_LCD_BACKLIGHT,.duty=410};
+        .timer_sel=LEDC_TIMER_0,.gpio_num=PIN_LCD_BACKLIGHT,.duty=GB_PWM_DUTY(GB_DEFAULT_BRIGHTNESS)};
     ESP_RETURN_ON_ERROR(ledc_timer_config(&timer), TAG, "backlight timer");
     ESP_RETURN_ON_ERROR(ledc_channel_config(&light), TAG, "backlight");
     touch_init();
     return ESP_OK;
 }
 
-int battery(bool *charging)
+static adc_oneshot_unit_handle_t meter;
+static adc_cali_handle_t calibration;
+static bool meter_ready, pin_ready;
+static uint32_t periodic_ms;
+static atomic_uint output_ms;
+
+static int mean_raw(void)
 {
+    if (!meter_ready) return -1;
+    enum { SAMPLES=8 };
     int sum=0;
-    *charging = gpio_get_level(PIN_CHARGING) != 0;
-    for (int i=0; i<3; i++) {
+    for (int i=0; i<SAMPLES; i++) {
         int raw;
         if (adc_oneshot_read(meter, ADC_CHANNEL_0, &raw) != ESP_OK) return -1;
         sum += raw;
     }
-    return gb_charge(sum/3);
+    return (sum + SAMPLES/2) / SAMPLES;
+}
+
+// pin_mv is measured at ADC1_CH0. The divider ratio and the polarity of
+// GPIO41 on this revision are unknown. -1 means unavailable, including
+// missing calibration. No part of the power policy depends on these values.
+static void power_sample(const char *phase)
+{
+    int raw=mean_raw(), mv=-1;
+    if (raw>=0 && calibration && adc_cali_raw_to_voltage(calibration,raw,&mv)!=ESP_OK)
+        mv=-1;
+    int pin=pin_ready ? gpio_get_level(PIN_CHARGING) : -1;
+    ESP_LOGI(TAG, "VBAT ADC raw=%d pin_mv=%d gpio41=%d phase=%s",raw,mv,pin,phase);
+}
+
+static void power_monitor_init(void)
+{
+    gpio_config_t input = {
+        .pin_bit_mask=1ULL<<PIN_CHARGING, .mode=GPIO_MODE_INPUT,
+        .pull_up_en=GPIO_PULLUP_DISABLE, .pull_down_en=GPIO_PULLDOWN_DISABLE
+    };
+    pin_ready=gpio_config(&input)==ESP_OK;
+    adc_oneshot_unit_init_cfg_t unit = {.unit_id=ADC_UNIT_1};
+    adc_oneshot_chan_cfg_t channel = {.atten=ADC_ATTEN_DB_12, .bitwidth=ADC_BITWIDTH_12};
+    meter_ready=adc_oneshot_new_unit(&unit,&meter)==ESP_OK &&
+        adc_oneshot_config_channel(meter,ADC_CHANNEL_0,&channel)==ESP_OK;
+    if (meter_ready) {
+        adc_cali_curve_fitting_config_t cfg = {
+            .unit_id=unit.unit_id, .chan=ADC_CHANNEL_0,
+            .atten=channel.atten, .bitwidth=channel.bitwidth
+        };
+        if (adc_cali_create_scheme_curve_fitting(&cfg,&calibration)!=ESP_OK) calibration=NULL;
+    }
+    periodic_ms=now_ms();
+    power_sample("boot");
+}
+
+// The audio task only publishes a timestamp after a successful speaker write.
+void power_playback_block(void)
+{
+    atomic_store(&output_ms,now_ms());
+}
+
+// Called only by the app task. Allow for the initial four 10 ms DMA buffers,
+// then sample once per utterance. Keep the 30 s schedule during long replies.
+void power_tick(void)
+{
+    static uint32_t first_ms, last_ms;
+    static bool playing, sampled;
+    uint32_t block=atomic_exchange(&output_ms,0);
+    uint32_t now=now_ms();
+    bool fresh=block && now-block<=40;
+    if (playing && now-last_ms>=500) playing=false;
+    if (fresh) {
+        if (!playing) {
+            playing=true;
+            sampled=false;
+            first_ms=block;
+        }
+        last_ms=block;
+    }
+    bool due=now-periodic_ms>=30000;
+    if (due) periodic_ms=now;
+    if (fresh && block-first_ms>=50 && (!sampled || due)) {
+        sampled=true;
+        power_sample("play");
+    } else if (due) {
+        power_sample("periodic");
+    }
 }
 
 gb_gesture_t read_controls(bool *held)
@@ -140,13 +230,27 @@ gb_gesture_t read_controls(bool *held)
     return GB_IGNORE;
 }
 
-void sleep_on_battery(void)
+// gb_release() runs only after the finger is lifted. Reject a stuck or missing
+// touch input. BOOT remains a separate physical wake source.
+void manual_standby(bool audio_live)
 {
-    if (gpio_get_level(PIN_CHARGING)) return;
-    if (esp_sleep_enable_ext0_wakeup(PIN_BOOT_BUTTON, 0) != ESP_OK) return;
-    if (esp_sleep_enable_ext1_wakeup_io(1ULL<<PIN_TP_INT, ESP_EXT1_WAKEUP_ANY_LOW) != ESP_OK) return;
-    gpio_set_level(PIN_CODEC_PA, 0);
+    if (!touch) return;
+    vTaskDelay(pdMS_TO_TICKS(150));
+    if (!gpio_get_level(PIN_BOOT_BUTTON) || !gpio_get_level(PIN_TP_INT)) return;
+    if (esp_sleep_enable_ext0_wakeup(PIN_BOOT_BUTTON, 0) != ESP_OK ||
+        esp_sleep_enable_ext1_wakeup_io(1ULL<<PIN_TP_INT, ESP_EXT1_WAKEUP_ANY_LOW) != ESP_OK ||
+        esp_sleep_enable_timer_wakeup(8ULL*60*60*1000000) != ESP_OK ||
+        !gpio_get_level(PIN_BOOT_BUTTON) || !gpio_get_level(PIN_TP_INT) ||
+        esp_wifi_stop() != ESP_OK) {
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+        return;
+    }
+    // Stop PA only if the codec is initialized. The boot-time join has no audio.
+    if (audio_live) gpio_set_level(PIN_CODEC_PA, 0);
     panel_brightness(0);
     esp_lcd_panel_disp_on_off(panel, false);
-    esp_deep_sleep_start();
+    esp_err_t result=esp_light_sleep_start();
+    if (result!=ESP_OK) ESP_LOGW(TAG,"manual sleep rejected");
+    // Never reuse stale station, TLS or audio state after the radio was stopped.
+    esp_restart();
 }

@@ -13,6 +13,7 @@ gb_gesture_t gb_release(gb_touch_t *touch, uint32_t now, uint32_t duration)
 {
     if (duration<=500) return gb_tap(touch,now);
     touch->first=false;
+    if (duration>=5000) return GB_STANDBY;
     return duration>=1200 ? GB_NEXT_SKIN : GB_IGNORE;
 }
 

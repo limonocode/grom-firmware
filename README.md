@@ -10,7 +10,7 @@ When idle, the board shows only eyes. During a conversation it shows the latest 
 
 ![Firmware renderer showing idle, listening and speaking from left to right, with Clouds, Internet 2000 and Internet 3010 from top to bottom](docs/skins/screens.png)
 
-These frames come from the firmware's C renderer. Each row uses a different eye style. Hold the touch surface for 1.2 seconds and release to cycle through them.
+These frames come from the firmware's C renderer. Each row uses a different eye style. Hold the touch surface for 1.2 to 4.9 seconds and release to cycle through them.
 
 | Clouds | Internet 2000 | Internet 3010 |
 |---|---|---|
@@ -29,7 +29,7 @@ ctest --test-dir firmware/test/host/build --output-on-failure
 python3 firmware/tools/screens.py firmware/test/host/build/render firmware/build/screens
 ```
 
-Open `firmware/build/screens/screens.png` to see the rendered frames. A clean checkout runs nine checks. Running the CMake steps again after the ESP-IDF build adds the wire protocol test with cJSON.
+Open `firmware/build/screens/screens.png` to see the rendered frames. With Node.js 18 or newer, a clean checkout runs 14 tests, including the setup page script. Without Node.js, CMake skips the page script test. Run the same CMake and CTest commands again after the ESP-IDF build to add four checks for the protocol, network, voice session and codec.
 
 ## Build the English application
 
@@ -45,7 +45,19 @@ The application is `firmware/build/grok_board.bin` relative to the repository ro
 
 ## Connect a server
 
-Use a compatible instance of [grom-server](https://github.com/limonocode/grom-server) with an owner account, HTTPS and WSS. During setup enter its full HTTPS discovery endpoint ending in `/xiaozhi/ota/`. The board displays a six-digit code to enter in the dashboard. Keep voice provider keys on the server.
+Use a compatible instance of [grom-server](https://github.com/limonocode/grom-server) with an owner account, HTTPS and WSS. Keep voice provider keys on the server.
+
+1. Join the temporary Wi-Fi network shown on the board using its displayed password. Open the displayed address. Enter a 2.4 GHz WPA2 network and your full HTTPS endpoint ending in `/xiaozhi/ota/`. The board checks the network and server before saving.
+2. Enter the six-digit pairing code in the server dashboard. A board with a valid saved ticket can reuse the same account.
+3. To add another network, hold BOOT for about four seconds. Rejoin the temporary network and choose **Network 2**. The first successful setup locks the server address. The board keeps its last working network until it loses connectivity. A server outage alone does not trigger a switch.
+
+## Conversation controls
+
+Double-tap the display and wait for the eyes to open before speaking. During replies the board pauses microphone transmission. Double-tap to interrupt a reply or to end the session while listening. To try a quieter voice, say “Set the volume to 35 percent” with a compatible voice backend.
+
+Speech starts at **100% on each boot**. The short startup tone uses a separate 55% setting. Wi-Fi reconnection preserves your current volume. Brightness starts at 40%. Hold the idle display for five seconds and release for manual standby. Wake with BOOT or touch. Waking restarts the board.
+
+**Power limits.** This build drives GPIO3 high at boot. Verify your exact board revision and leave GPIO3 free of external hardware. Battery operation and charging remain unverified. Keep stable external power for bench tests.
 
 See [the device protocol](docs/PROTOCOL.md), [hardware and test status](docs/FIRMWARE-STATUS.md), [recovery checks](docs/FLASHING.md) and [security guidance](SECURITY.md).
 

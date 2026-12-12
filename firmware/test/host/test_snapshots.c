@@ -32,6 +32,14 @@ int main(void)
         }
         first_skin[k]=images[0];
         for (int j=0;j<k;j++) CHECK(first_skin[k]!=first_skin[j]);
+        gb_screen_t link = {.skin=ui.skin, .face=GB_CONNECTING_FACE};
+        uint32_t waiting=snapshot(link);
+        CHECK(waiting!=first_skin[k]);
+        strcpy(link.captions.user,"old question");
+        strcpy(link.captions.assistant,"old reply");
+        CHECK(snapshot(link)==waiting);
+        link.face=GB_RESTING;
+        CHECK(snapshot(link)!=waiting);
         ui.face=GB_SPEAKING_FACE;
         uint32_t voice=snapshot(ui);
         ui.frame++;

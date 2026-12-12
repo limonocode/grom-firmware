@@ -1,6 +1,41 @@
 #include "check.h"
 #include "voice.h"
 #include <string.h>
+
+static void check_barge_in(void)
+{
+    unsigned streak=0;
+    // Speech that started during listening can span the start of playback.
+    CHECK(!gb_barge_in(&streak, false, true));
+    CHECK(!gb_barge_in(&streak, false, true));
+    for (int i=0; i<3; ++i) CHECK(!gb_barge_in(&streak, true, true));
+    CHECK(!gb_barge_in(&streak, true, false));
+    CHECK(!gb_barge_in(&streak, true, true));
+    CHECK(gb_barge_in(&streak, true, true));
+
+    // A held voice triggers once. Silence allows another interruption.
+    for (int i=0; i<10; ++i) CHECK(!gb_barge_in(&streak, true, true));
+    CHECK(!gb_barge_in(&streak, true, false));
+    CHECK(!gb_barge_in(&streak, true, true));
+    CHECK(gb_barge_in(&streak, true, true));
+
+    // Playback that follows silence accepts two new consecutive speech frames.
+    CHECK(!gb_barge_in(&streak, false, true));
+    CHECK(!gb_barge_in(&streak, false, false));
+    CHECK(!gb_barge_in(&streak, true, true));
+    CHECK(gb_barge_in(&streak, true, true));
+
+    // A fresh generation may already be playing. A single spike is ignored.
+    streak=0;
+    CHECK(!gb_barge_in(&streak, true, true));
+    CHECK(gb_barge_in(&streak, true, true));
+    for (int i=0; i<10; ++i) CHECK(!gb_barge_in(&streak, true, false));
+    CHECK(!gb_barge_in(&streak, true, true));
+    CHECK(!gb_barge_in(&streak, true, false));
+    CHECK(!gb_barge_in(&streak, true, true));
+    CHECK(gb_barge_in(&streak, true, true));
+}
+
 int main(void)
 {
     gb_wake_t wake = GB_WAKE_TOUCH;
@@ -16,13 +51,7 @@ int main(void)
     int16_t stereo[6];
     gb_stereo(stereo, mono, 3);
     CHECK(stereo[2] == -192 && stereo[3] == -192 && stereo[5] == 32767);
-    unsigned streak = 0;
-    for (int i=0; i<10; ++i) CHECK(!gb_barge_in(&streak, true, false));
-    CHECK(!gb_barge_in(&streak, false, true));
-    CHECK(!gb_barge_in(&streak, true, true));
-    CHECK(!gb_barge_in(&streak, true, false));
-    CHECK(!gb_barge_in(&streak, true, true));
-    CHECK(gb_barge_in(&streak, true, true));
+    check_barge_in();
 
     uint8_t assets[144] = {1};
     assets[8] = sizeof(assets)-12;

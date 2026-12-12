@@ -76,6 +76,7 @@ static gb_event_t rpc(gb_device_t *d, const cJSON *m, char *reply, size_t size)
     if (!cJSON_IsNumber(id) && !cJSON_IsString(id)) return GB_NONE;
     const char *method = str(m, "method");
     const char *result = NULL;
+    const char *error = "{\"code\":-32602,\"message\":\"Unsupported call\"}";
     char status[240];
     gb_event_t event = GB_NONE;
     if (!strcmp(method, "initialize"))
@@ -91,15 +92,24 @@ static gb_event_t rpc(gb_device_t *d, const cJSON *m, char *reply, size_t size)
             cJSON *value = cJSON_GetObjectItemCaseSensitive(args, audio ? "volume" : "brightness");
             if (cJSON_IsNumber(value) && value->valuedouble == value->valueint &&
                 value->valueint >= (audio ? 0 : 1) && value->valueint <= 100) {
-                if (audio) d->volume = value->valueint;
-                else d->brightness = value->valueint;
-                result = "{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}";
-                event = GB_CHANGED;
+                if (audio && d->set_volume && !d->set_volume(value->valueint)) {
+                    // A partial I2C failure may already have changed the gain.
+                    d->set_volume(d->volume);
+                    error = "{\"code\":-32603,\"message\":\"Speaker level not confirmed\"}";
+                } else {
+                    if (audio) d->volume = value->valueint;
+                    else d->brightness = value->valueint;
+                    result = "{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}";
+                    event = GB_CHANGED;
+                }
             }
         } else if (!strcmp(name, "self.get_device_status")) {
+            char estimate[24]="unknown";
+            if (d->screen.battery>=0 && d->screen.battery<=100)
+                snprintf(estimate,sizeof(estimate),"~%d%%",d->screen.battery);
             snprintf(status, sizeof(status),
-                     "{\"content\":[{\"type\":\"text\",\"text\":\"Battery %d%%, volume %d, brightness %d\"}]}",
-                     d->screen.battery, d->volume, d->brightness);
+                     "{\"content\":[{\"type\":\"text\",\"text\":\"Battery %s, charging unknown, volume %d, brightness %d\"}]}",
+                     estimate, d->volume, d->brightness);
             result = status;
         }
     }
@@ -108,7 +118,7 @@ static gb_event_t rpc(gb_device_t *d, const cJSON *m, char *reply, size_t size)
     int len = snprintf(reply, size,
                        "{\"type\":\"mcp\",\"payload\":{\"jsonrpc\":\"2.0\",\"id\":%s,\"%s\":%s}}",
                        encoded_id, result ? "result" : "error",
-                       result ? result : "{\"code\":-32602,\"message\":\"Unsupported call\"}");
+                       result ? result : error);
     cJSON_free(encoded_id);
     if (len < 0 || (size_t)len >= size) reply[0]=0;
     return event;

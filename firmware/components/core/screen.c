@@ -157,6 +157,7 @@ static void eyes(canvas p,const gb_screen_t *s)
 {
     int id=(unsigned)s->emotion<GB_EMOTION_COUNT ? s->emotion : 0;
     expression_t f=s->face==GB_RESTING ? (expression_t){-2,-2,0,0,0} : expressions[id];
+    if (s->face==GB_CONNECTING_FACE) f=(expression_t){-1,-1,0,0,0};
     static const int8_t motion[]={0,3,1,-2,2,0,-3,1};
     int pulse=s->face==GB_SPEAKING_FACE ? motion[s->frame%8] : 0;
     int y=120+f.offset+pulse;
@@ -183,7 +184,7 @@ void gb_draw(canvas p,const gb_screen_t *s)
         return;
     }
     eyes(p,s);
-    if (s->face!=GB_RESTING) {
+    if (s->face==GB_LISTENING_FACE || s->face==GB_SPEAKING_FACE) {
         captions(p,s->captions.user,false);
         captions(p,s->captions.assistant,true);
     }

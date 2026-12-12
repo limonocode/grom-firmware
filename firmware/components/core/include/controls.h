@@ -6,7 +6,7 @@ typedef struct {
     bool first;
     uint32_t last;
 } gb_touch_t;
-typedef enum { GB_IGNORE, GB_WAKE_SCREEN, GB_TOGGLE_CHAT, GB_NEXT_SKIN } gb_gesture_t;
+typedef enum { GB_IGNORE, GB_WAKE_SCREEN, GB_TOGGLE_CHAT, GB_NEXT_SKIN, GB_STANDBY } gb_gesture_t;
 gb_gesture_t gb_tap(gb_touch_t *touch, uint32_t now_ms);
 gb_gesture_t gb_release(gb_touch_t *touch, uint32_t now_ms, uint32_t duration_ms);
 int gb_charge(int adc);

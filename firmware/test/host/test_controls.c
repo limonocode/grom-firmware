@@ -15,6 +15,9 @@ int main(void)
     CHECK(gb_release(&pad,4700,1200) == GB_NEXT_SKIN);
     CHECK(gb_release(&pad,4820,55) == GB_WAKE_SCREEN);
     CHECK(gb_release(&pad,4970,55) == GB_TOGGLE_CHAT);
+    CHECK(gb_release(&pad,15000,4999) == GB_NEXT_SKIN);
+    CHECK(gb_release(&pad,22000,5000) == GB_STANDBY);
+    CHECK(gb_release(&pad,22550,80) == GB_WAKE_SCREEN);
     CHECK(gb_charge(-1) == -1);
     CHECK(gb_charge(1900) == 0);
     CHECK(gb_charge(2081) == 20);

@@ -23,6 +23,7 @@ typedef struct {
     gb_wake_t wake;
     int brightness;
     int volume;
+    bool (*set_volume)(int volume);
 } gb_device_t;
 
 typedef enum { GB_REJECT, GB_BIND, GB_REUSE, GB_READY } gb_activation_t;

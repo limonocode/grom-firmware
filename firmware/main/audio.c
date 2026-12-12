@@ -11,10 +11,30 @@
 #include "esp_opus_enc.h"
 #include "esp_opus_dec.h"
 #include "model_path.h"
+#include "power_timers.h"
 #include <stdatomic.h>
 #include <string.h>
 
 static const char *TAG = "audio";
+// ESP-IDF counts FreeRTOS stack sizes in bytes. Budget for Opus' temporary
+// working buffers as well as the persistent codec allocations on the heap.
+enum {
+    SPEECH_STACK_BYTES = 40 * 1024,
+    PLAYBACK_STACK_BYTES = 20 * 1024,
+};
+
+static void report_stack(const char *task, unsigned *frames)
+{
+    // Sample after codec work, not while the codec owns its scratch space.
+    // FreeRTOS reports the minimum free space seen since task creation.
+    if (*frames >= 512) return;
+    ++*frames;
+    if (*frames == 1 || *frames == 32 || *frames == 512) {
+        ESP_LOGI(TAG, "%s frames=%u stack_min=%u internal_max=%u",
+                 task, *frames, (unsigned)uxTaskGetStackHighWaterMark(NULL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    }
+}
 static esp_codec_dev_handle_t codec;
 static const esp_afe_sr_iface_t *afe;
 static esp_afe_sr_data_t *pipeline;
@@ -56,6 +76,10 @@ static esp_err_t hardware(void)
         .pa_pin=PIN_CODEC_PA, .hw_gain={.pa_voltage=5.0, .codec_dac_voltage=3.3}
     };
     if (!cfg.ctrl_if || !cfg.gpio_if) return ESP_FAIL;
+    // Reset the digital blocks before reinitializing a still-powered ES8311.
+    uint8_t reset = 0x1f;
+    ESP_RETURN_ON_ERROR(cfg.ctrl_if->write_reg(cfg.ctrl_if,0,1,&reset,1), TAG, "ES8311 reset");
+    vTaskDelay(pdMS_TO_TICKS(5)+1);
     esp_codec_dev_cfg_t dev = {.dev_type=ESP_CODEC_DEV_TYPE_IN_OUT,
         .codec_if=es8311_codec_new(&cfg), .data_if=audio_codec_new_i2s_data(&streams)};
     if (!dev.codec_if || !dev.data_if || !(codec=esp_codec_dev_new(&dev))) return ESP_FAIL;
@@ -126,14 +150,16 @@ static void process(void *arg)
 {
     static int16_t pcm[960];
     static mic_event_t event;
-    unsigned have=0, streak=0;
+    unsigned have=0, frames=0;
+    bool paused=false;
     for (;;) {
         afe_fetch_result_t *r = afe->fetch(pipeline);
         if (!r || r->ret_value == ESP_FAIL || r->data_size<=0) continue;
         uint32_t generation = atomic_load(&epoch);
         if (event.generation != generation) {
             event.generation = generation;
-            have = streak = 0;
+            have = 0;
+            paused = false;
             esp_opus_enc_reset(encoder);
         }
         unsigned mode = atomic_load(&phase);
@@ -143,9 +169,18 @@ static void process(void *arg)
                 model_order[k-1] == selected) push(&event, MIC_WAKE);
             continue;
         }
-        bool speech = r->vad_state == VAD_SPEECH;
-        if (gb_barge_in(&streak, mode == GB_PLAY, speech)) push(&event, MIC_INTERRUPT);
-        else if (speech) push(&event, MIC_SPEECH);
+        // Keep draining the AFE for echo cancellation. Never feed speaker audio
+        // into Opus or generate a voice interrupt while playing a response.
+        if (mode == GB_PLAY) {
+            have = 0;
+            paused = true;
+            continue;
+        }
+        if (paused) {
+            esp_opus_enc_reset(encoder);
+            paused = false;
+        }
+        if (r->vad_state == VAD_SPEECH) push(&event, MIC_SPEECH);
         for (int i=0; i<r->data_size/2; ++i) {
             pcm[have++] = r->data[i];
             if (have < 960) continue;
@@ -154,17 +189,87 @@ static void process(void *arg)
             if (esp_opus_enc_process(encoder, &in, &out)==ESP_AUDIO_ERR_OK && out.encoded_bytes) {
                 event.size = out.encoded_bytes;
                 push(&event, MIC_PACKET);
+                report_stack("speech", &frames);
             }
+            // Let the idle task run when the AFE has a backlog of 60 ms frames.
+            vTaskDelay(1);
             have = 0;
         }
     }
 }
 
+static int output_block(const int16_t *mono, size_t count)
+{
+    int16_t stereo[320];
+    if (!count || count > 160) return ESP_ERR_INVALID_SIZE;
+    gb_stereo(stereo,mono,count);
+    return esp_codec_dev_write(codec,stereo,count*4);
+}
+
+static int startup_tone(void)
+{
+    // One 1 kHz period at 16 kHz. Fade over the first and last 10 ms.
+    static const int16_t wave[16] = {
+        0,1567,2896,3784,4096,3784,2896,1567,
+        0,-1567,-2896,-3784,-4096,-3784,-2896,-1567
+    };
+    int16_t samples[160];
+    for (int block=0;block<20;++block) {
+        for (int i=0;i<160;++i) {
+            int scale=block==0 ? i : block==15 ? 159-i : block<16 ? 160 : 0;
+            samples[i]=wave[i%16]*scale/160;
+        }
+        int rc=output_block(samples,160);
+        if (rc!=ESP_OK) return rc;
+    }
+    return ESP_OK;
+}
+
+// esp_codec_dev may report success even if the ES8311 register write failed.
+// With the pinned driver's default curve and the 5 V / 3.3 V gain configured
+// above, each nonzero step is 0.5 dB. Zero uses -96 dB and a hardware mute.
+static bool set_speaker(int volume, int *mute, int *gain)
+{
+    if (volume<0 || volume>100) return false;
+    const int expected=volume ? 98+volume : 6;
+    if (esp_codec_dev_set_out_vol(codec,volume)!=ESP_OK ||
+        esp_codec_dev_read_reg(codec,0x32,gain)!=ESP_OK || *gain!=expected)
+        return false;
+    if (esp_codec_dev_set_out_mute(codec,volume==0)!=ESP_OK ||
+        esp_codec_dev_read_reg(codec,0x31,mute)!=ESP_OK) return false;
+    *mute&=0x60;
+    return *mute==(volume ? 0 : 0x60);
+}
+
+bool audio_volume(int volume)
+{
+    int mute=-1, gain=-1;
+    if (set_speaker(volume,&mute,&gain)) return true;
+    ESP_LOGW(TAG,"speaker setting failed volume=%d mute=%d gain=%d",volume,mute,gain);
+    return false;
+}
+
+static esp_err_t start_speaker(int volume)
+{
+    int tone=ESP_FAIL;
+    // Never play a test tone until its low output level is verified.
+    if (audio_volume(GB_TONE_VOLUME)) {
+        tone=startup_tone();
+        // Even a failed write can leave up to four 10 ms blocks in TX DMA.
+        vTaskDelay(pdMS_TO_TICKS(50)+1);
+    }
+    int mute=-1, gain=-1;
+    bool ok=set_speaker(volume,&mute,&gain);
+    ESP_LOGI(TAG,"speaker tone=%d volume=%d mute=%d gain=%d",tone,volume,mute,gain);
+    return ok ? ESP_OK : ESP_FAIL;
+}
+
 static void playback(void *arg)
 {
     static mic_event_t packet;
-    static int16_t pcm[1920], two_channels[320];
+    static int16_t pcm[1920];
     uint32_t previous=0;
+    unsigned frames=0, writes=0, errors=0, peak=0;
     for (;;) {
         if (!xQueueReceive(speaker,&packet,portMAX_DELAY) || packet.generation != epoch) continue;
         if (previous != packet.generation) {
@@ -174,12 +279,29 @@ static void playback(void *arg)
         esp_audio_dec_in_raw_t raw = {.buffer=packet.bytes, .len=packet.size};
         esp_audio_dec_out_frame_t frame = {.buffer=(uint8_t*)pcm, .len=sizeof(pcm)};
         esp_audio_dec_info_t info = {0};
-        if (esp_opus_dec_decode(decoder,&raw,&frame,&info) != ESP_AUDIO_ERR_OK) continue;
+        int rc=esp_opus_dec_decode(decoder,&raw,&frame,&info);
+        if (rc!=ESP_AUDIO_ERR_OK || !frame.decoded_size || frame.decoded_size>sizeof(pcm)) {
+            if (errors++<3) ESP_LOGW(TAG,"decode rc=%d bytes=%u",rc,(unsigned)frame.decoded_size);
+            continue;
+        }
+        report_stack("playback", &frames);
         for (unsigned i=0; i<frame.decoded_size/2 && packet.generation==epoch; i+=160) {
             unsigned n = frame.decoded_size/2 - i;
             if (n>160) n=160;
-            gb_stereo(two_channels, pcm+i, n);
-            if (esp_codec_dev_write(codec,two_channels,n*4)!=ESP_OK) break;
+            for (unsigned j=0;j<n;++j) {
+                int sample=pcm[i+j];
+                unsigned level=sample<0 ? -sample : sample;
+                if (level>peak) peak=level;
+            }
+            rc=output_block(pcm+i,n);
+            if (rc!=ESP_OK) {
+                if (errors++<3) ESP_LOGW(TAG,"output rc=%d blocks=%u",rc,writes);
+                break;
+            }
+            ++writes;
+            power_playback_block();
+            if (writes==1 || writes==12 || writes==60 || writes==192 || writes==1024)
+                ESP_LOGI(TAG,"output blocks=%u peak=%u",writes,peak);
         }
     }
 }
@@ -193,8 +315,6 @@ void audio_update(const gb_call_t *call, gb_wake_t wake)
     phase = call->phase;
     selected = wake;
 }
-
-void audio_volume(int volume) { esp_codec_dev_set_out_vol(codec, volume); }
 
 void audio_play(const uint8_t *bytes, size_t count, uint32_t generation)
 {
@@ -218,13 +338,14 @@ esp_err_t audio_init(gb_device_t *dev, QueueHandle_t events)
     speaker = audio_queue(&playback_queue);
     if (!speaker || !mic) return ESP_ERR_NO_MEM;
     ESP_RETURN_ON_ERROR(hardware(), TAG, "codec");
-    audio_volume(dev->volume);
+    ESP_RETURN_ON_ERROR(start_speaker(dev->volume), TAG, "speaker level");
+    dev->set_volume=audio_volume;
     ESP_RETURN_ON_ERROR(front_end(dev), TAG, "AFE");
     esp_opus_enc_config_t enc = ESP_OPUS_ENC_CONFIG_DEFAULT();
     enc.sample_rate = AUDIO_SAMPLE_RATE_IN;
     enc.channel = 1;
     enc.bitrate = 24000;
-    enc.complexity = 2;
+    enc.complexity = 0;
     enc.frame_duration = ESP_OPUS_ENC_FRAME_DURATION_60_MS;
     // Opus can decode the server's 24 kHz packets at the duplex codec's 16 kHz.
     esp_opus_dec_cfg_t dec = ESP_OPUS_DEC_CONFIG_DEFAULT();
@@ -233,8 +354,8 @@ esp_err_t audio_init(gb_device_t *dev, QueueHandle_t events)
     dec.frame_duration = ESP_OPUS_DEC_FRAME_DURATION_60_MS;
     if (esp_opus_enc_open(&enc,sizeof(enc),&encoder)!=ESP_AUDIO_ERR_OK ||
         esp_opus_dec_open(&dec,sizeof(dec),&decoder)!=ESP_AUDIO_ERR_OK) return ESP_FAIL;
-    if (xTaskCreate(capture, "capture", 4096, NULL, 7,NULL) != pdPASS ||
-        xTaskCreate(process, "speech", 20480, NULL, 6,NULL) != pdPASS ||
-        xTaskCreate(playback, "playback", 16384, NULL, 6,NULL) != pdPASS) return ESP_ERR_NO_MEM;
+    if (xTaskCreate(process, "speech", SPEECH_STACK_BYTES, NULL, 6,NULL) != pdPASS ||
+        xTaskCreate(playback, "playback", PLAYBACK_STACK_BYTES, NULL, 7,NULL) != pdPASS ||
+        xTaskCreate(capture, "capture", 4096, NULL, 7,NULL) != pdPASS) return ESP_ERR_NO_MEM;
     return ESP_OK;
 }

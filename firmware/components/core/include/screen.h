@@ -2,7 +2,7 @@
 #include "captions.h"
 
 typedef enum { GB_SKY, GB_WEB2000, GB_WEB3010, GB_SKIN_COUNT } gb_skin_t;
-typedef enum { GB_STATUS, GB_RESTING, GB_LISTENING_FACE, GB_SPEAKING_FACE } gb_face_t;
+typedef enum { GB_STATUS, GB_RESTING, GB_LISTENING_FACE, GB_SPEAKING_FACE, GB_CONNECTING_FACE } gb_face_t;
 typedef struct {
     char title[48];
     char detail[128];

@@ -25,8 +25,14 @@ void gb_stereo(int16_t *out, const int16_t *in, size_t count)
 
 bool gb_barge_in(unsigned *streak, bool playing, bool vad_speech)
 {
-    if (!playing || !vad_speech) *streak = 0;
-    else if (++*streak == 2) return true;
+    enum { ARMED, ONSET, WAIT_FOR_SILENCE };
+    if (!vad_speech) *streak = ARMED;
+    else if (!playing) *streak = WAIT_FOR_SILENCE;
+    else if (*streak == ARMED) *streak = ONSET;
+    else if (*streak == ONSET) {
+        *streak = WAIT_FOR_SILENCE;
+        return true;
+    }
     return false;
 }
 

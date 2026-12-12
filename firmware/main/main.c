@@ -11,7 +11,7 @@
 #include <string.h>
 #include <time.h>
 
-static gb_device_t dev = {.brightness=65, .volume=40, .screen.battery=-1};
+static gb_device_t dev = {.brightness=GB_DEFAULT_BRIGHTNESS, .volume=GB_DEFAULT_VOLUME, .screen.battery=-1};
 static gb_call_t call;
 static gb_access_t ticket;
 static gb_silence_guard_t silence;
@@ -20,6 +20,7 @@ static esp_websocket_client_handle_t socket_handle;
 static atomic_bool lost;
 static bool ready;
 static uint32_t last_active, opened;
+static unsigned received_audio;
 
 typedef struct {
     enum { CONNECT, TEXT, BINARY } kind;
@@ -29,12 +30,23 @@ typedef struct {
 
 static bool redraw;
 
-static void title(const char *text)
+static void status(const char *text,const char *detail)
 {
     snprintf(dev.screen.title,sizeof(dev.screen.title),"%s",text);
-    dev.screen.detail[0]=0;
+    snprintf(dev.screen.detail,sizeof(dev.screen.detail),"%s",detail);
     dev.screen.face=GB_STATUS;
     panel_draw(&dev.screen);
+}
+
+static void title(const char *text) { status(text,""); }
+
+static void backlight(gb_usage_t usage)
+{
+    static int previous=-1;
+    unsigned idle_s=(now_ms()-last_active)/1000;
+    int brightness=gb_display_level(dev.brightness,idle_s,usage);
+    if (brightness!=previous) panel_brightness(brightness);
+    previous=brightness;
 }
 
 static void face(gb_face_t mode)
@@ -129,14 +141,17 @@ static void toggle(void)
         return;
     }
     if (intent==GB_INTERRUPT) {
+        ESP_LOGI("voice","touch interrupt packets=%u",received_audio);
         gb_caption_clear(&dev.screen.captions);
         send_control(GB_ABORT);
         send_control(GB_LISTEN_MSG);
         face(GB_LISTENING_FACE);
         return;
     }
-    face(GB_LISTENING_FACE);
+    // Audio is discarded until the gateway accepts the connection.
+    face(GB_CONNECTING_FACE);
     opened=last_active;
+    received_audio=0;
     char headers[768];
     snprintf(headers,sizeof(headers),"Authorization: Bearer %s\r\nDevice-Id: %s\r\n"
              "Client-Id: %s\r\nProtocol-Version: 1\r\n",ticket.token,gb_device_id,gb_client_id);
@@ -155,7 +170,10 @@ static void on_message(message_t *msg)
         return;
     }
     if (msg->kind==BINARY) {
-        if (ready && call.phase==GB_PLAY) audio_play((const uint8_t*)msg->data,msg->len,call.generation);
+        if (ready && call.phase==GB_PLAY) {
+            ++received_audio;
+            audio_play((const uint8_t*)msg->data,msg->len,call.generation);
+        }
         return;
     }
     static char reply[2048];
@@ -165,16 +183,23 @@ static void on_message(message_t *msg)
     switch (event) {
     case GB_HELLO_OK:
         if (!ready) {
-            ready=true;
             send_control(GB_LISTEN_MSG);
+            if (lost) break;
+            ready=true;
+            ESP_LOGI("voice","ready ms=%u",(unsigned)(now_ms()-opened));
             face(GB_LISTENING_FACE);
         }
         break;
     case GB_TTS_START:
-        if (ready && gb_speaking(&call)) face(GB_SPEAKING_FACE);
+        if (ready && gb_speaking(&call)) {
+            received_audio=0;
+            ESP_LOGI("voice","response start touch-only");
+            face(GB_SPEAKING_FACE);
+        }
         break;
     case GB_TTS_STOP:
         if (ready && call.phase==GB_PLAY) {
+            ESP_LOGI("voice","response end packets=%u",received_audio);
             gb_caption_stop(&dev.screen.captions,now_ms());
             gb_end_delivery(&call);
             send_control(GB_LISTEN_MSG);
@@ -189,8 +214,7 @@ static void on_message(message_t *msg)
             strcpy(reply,"{\"type\":\"settings_ack\",\"ok\":false,\"error\":\"storage\"}");
         }
         if (before_skin!=dev.screen.skin) redraw=true;
-        audio_volume(dev.volume);
-        panel_brightness(dev.brightness);
+        backlight(GB_CHAT_SCREEN);
         break;
     case GB_DISPLAY:
         redraw=true;
@@ -208,8 +232,10 @@ static void on_mic(const mic_event_t *event)
         toggle();
         return;
     }
-    if (!ready || !gb_accept_audio(&call,event->generation)) return;
-    if (event->kind==MIC_INTERRUPT && call.phase==GB_PLAY) toggle();
+    if (!ready || lost || !gb_accept_audio(&call,event->generation)) return;
+    // Drop even those packets queued just before tts.start. Only a physical
+    // double tap may interrupt a reply during playback.
+    if (call.phase!=GB_LISTEN || event->kind==MIC_INTERRUPT) return;
     if (event->kind==MIC_SPEECH) gb_silence_guard_voice(&silence,now_ms());
     if (event->kind==MIC_PACKET) {
         int n=esp_websocket_client_send_bin(socket_handle,(const char*)event->bytes,event->size,pdMS_TO_TICKS(500));
@@ -235,8 +261,7 @@ static void next_skin(void)
 
 static void power(void)
 {
-    static uint32_t sampled, animated, painted;
-    static int previous=-1;
+    static uint32_t animated, painted;
     uint32_t now=now_ms();
     if (gb_caption_tick(&dev.screen.captions,now)) redraw=true;
     if (dev.screen.face==GB_SPEAKING_FACE && now-animated>=220 &&
@@ -251,39 +276,87 @@ static void power(void)
         redraw=false;
         panel_draw(&dev.screen);
     }
-    if (now-sampled>=5000) {
-        sampled=now;
-        dev.screen.battery=battery(&dev.screen.charging);
-    }
+    power_tick();
     if (call.phase!=GB_IDLE) last_active=now;
-    gb_power_state_t state=gb_power_state((now-last_active)/1000,dev.screen.charging,60,290);
-    int brightness=state==GB_POWER_ACTIVE ? dev.brightness : 5;
-    if (brightness!=previous) panel_brightness(brightness);
-    previous=brightness;
-    if (state==GB_POWER_SLEEP) sleep_on_battery();
+    backlight(GB_CHAT_SCREEN);
 }
 
-static void wait_setup(unsigned seconds)
+static void standby(void)
 {
-    for (unsigned i=0;i<seconds*10;i++) {
-        bool held;
-        read_controls(&held);
-        if (held) request_setup();
-        vTaskDelay(pdMS_TO_TICKS(100));
+    if (call.phase!=GB_IDLE) return;
+    last_active=now_ms();
+    backlight(GB_CODE_SCREEN);
+    status(GB_STANDBY_TITLE,GB_STANDBY_HINT);
+    vTaskDelay(pdMS_TO_TICKS(1200));
+    manual_standby(mic!=NULL);
+    // Only failed preparation returns. Once Wi-Fi is stopped we always reboot.
+    title(GB_STANDBY_ABORT);
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    last_active=now_ms();
+}
+
+static void setup_tick(void)
+{
+    power_tick();
+    bool held;
+    gb_gesture_t gesture=read_controls(&held);
+    if (held) request_setup();
+    if (gesture!=GB_IGNORE) last_active=now_ms();
+    if (gesture==GB_STANDBY) {
+        standby();
+        status(GB_WIFI,GB_SETUP_HINT);
     }
+    backlight(GB_CONNECTION_SCREEN);
+}
+
+static void pair_tick(void)
+{
+    power_tick();
+    bool held;
+    read_controls(&held);
+    if (held) request_setup();
+    last_active=now_ms();
+    backlight(GB_CODE_SCREEN);
 }
 
 static void connect_board(const gb_network_t *net)
 {
+    unsigned failures=0;
+    last_active=now_ms();
     for (;;) {
-        title(GB_WIFI);
-        if (!ensure_wifi()) continue;
-        title(GB_CLOCK_SYNC);
-        for (int n=0;n<12 && time(NULL)<1700000000;n++) wait_setup(1);
-        if (time(NULL)>=1700000000 && request_access(net,&ticket,&dev.screen)) break;
-        title(GB_RETRY);
-        wait_setup(8);
+        const char *error;
+        backlight(GB_CONNECTION_SCREEN);
+        if (!wifi_up()) title(GB_WIFI);
+        bool has_ip=ensure_wifi(setup_tick);
+        if (!has_ip) {
+            error=wifi_status();
+        } else {
+            if (time(NULL)<1700000000) {
+                title(GB_CLOCK_SYNC);
+                for (int i=0;i<120 && wifi_up() && time(NULL)<1700000000;i++) {
+                    setup_tick();
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                }
+            }
+            if (!wifi_up()) error=wifi_status();
+            else if (time(NULL)<1700000000) error=GB_CLOCK_FAILED;
+            else {
+                title(GB_SERVER_CHECK);
+                if (request_access(net,&ticket,&dev.screen,pair_tick)) break;
+                error=server_status();
+            }
+        }
+        status(error,GB_SETUP_HINT);
+        unsigned delay=gb_retry_seconds(failures);
+        if (failures<3) ++failures;
+        for (unsigned i=0;i<delay*10;i++) {
+            setup_tick();
+            if (!has_ip && wifi_up()) break;
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
     }
+    last_active=now_ms();
+    backlight(GB_CHAT_SCREEN);
 }
 
 void app_main(void)
@@ -347,6 +420,10 @@ void app_main(void)
         if (gesture!=GB_IGNORE) last_active=now_ms();
         if (gesture==GB_TOGGLE_CHAT && !lost) toggle();
         if (gesture==GB_NEXT_SKIN) next_skin();
+        if (gesture==GB_STANDBY && call.phase==GB_IDLE) {
+            standby();
+            face(GB_RESTING);
+        }
         static mic_event_t event;
         for (int i=0;i<8 && !lost && xQueueReceive(mic,&event,0);i++) on_mic(&event);
         power();
