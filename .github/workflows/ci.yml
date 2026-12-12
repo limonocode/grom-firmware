@@ -1,0 +1,63 @@
+name: Firmware
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run standalone host tests
+        run: |
+          cmake -S firmware/test/host -B firmware/test/host/build
+          cmake --build firmware/test/host/build
+          ctest --test-dir firmware/test/host/build --output-on-failure
+          python3 firmware/tools/screens.py firmware/test/host/build/render firmware/build/screens
+      - name: Compare display pixels
+        run: |
+          python3 - <<'PY'
+          import pathlib, struct, zlib
+          def pixels(path):
+              data = pathlib.Path(path).read_bytes()
+              size, = struct.unpack_from(">I", data, 33)
+              assert data[37:41] == b"IDAT"
+              return data[16:29], zlib.decompress(data[41:41+size])
+          assert pixels("docs/skins/screens.png") == pixels("firmware/build/screens/screens.png")
+          PY
+  esp32s3:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.0.2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify the English application
+        working-directory: firmware
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          IDF_TARGET=esp32s3 idf.py build
+          python -m esp_idf_size build/grok_board.map
+          cmake -S test/host -B test/host/build
+          cmake --build test/host/build
+          ctest --test-dir test/host/build --output-on-failure
+          test -x test/host/build/test_wire
+          python - <<'PY'
+          import pathlib, sys
+          sys.path.insert(0, "tools")
+          from preflight import check_app
+          data = pathlib.Path("build/grok_board.bin").read_bytes()
+          check_app(data)
+          assert b"<html lang='en'>" in data
+          assert b'{"language":"en","board":' in data
+          PY

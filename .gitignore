@@ -1,0 +1,34 @@
+# Private material
+.env
+.env.*
+*.pem
+*.crt
+*.cer
+*.der
+*.key
+*.p12
+*.pfx
+secrets/
+backups/
+dumps/
+nvs*.csv
+*.bin
+*.wav
+*.pcm
+*.raw
+*.mp3
+*.db*
+*.log
+
+# ESP-IDF and host tools
+firmware/managed_components/
+firmware/sdkconfig
+firmware/sdkconfig.old
+build/
+build-*/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.DS_Store

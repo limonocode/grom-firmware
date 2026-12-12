@@ -1,0 +1,29 @@
+#pragma once
+/* Pin map for the round 1.28" ESP32-S3 box board (GC9A01 + CST816D + ES8311). */
+#define BOARD_NAME "sp-esp32-s3-1.28-box"
+#define DISPLAY_WIDTH 240
+#define DISPLAY_HEIGHT 240
+#define AUDIO_SAMPLE_RATE_IN 16000
+#define AUDIO_SAMPLE_RATE_OUT 24000
+#define PIN_I2S_MCLK 16
+#define PIN_I2S_WS 45
+#define PIN_I2S_BCLK 9
+#define PIN_I2S_DIN 10
+#define PIN_I2S_DOUT 8
+#define PIN_CODEC_PA 46
+#define PIN_CODEC_I2C_SDA 15
+#define PIN_CODEC_I2C_SCL 14
+#define PIN_LED 48
+#define PIN_BOOT_BUTTON 0
+#define PIN_LCD_BACKLIGHT 42
+#define PIN_LCD_SCLK 4
+#define PIN_LCD_MOSI 2
+#define PIN_LCD_CS 5
+#define PIN_LCD_DC 47
+#define PIN_LCD_RST 38
+#define PIN_TP_SDA 11
+#define PIN_TP_SCL 7
+#define PIN_TP_RST 6
+#define PIN_TP_INT 12
+#define PIN_BATTERY_ADC 1
+#define PIN_CHARGING 41
