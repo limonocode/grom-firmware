@@ -1,0 +1,26 @@
+#pragma once
+#define BOARD_NAME "zhengchen-1.54tft-wifi"
+#define GB_SLOT_ADDRESS 0x700000
+#define GB_SLOT_SIZE 0x600000
+#define DISPLAY_WIDTH 240
+#define DISPLAY_HEIGHT 240
+#define PIN_LCD_SCLK 42
+#define PIN_LCD_MOSI 41
+#define PIN_LCD_RST 45
+#define PIN_LCD_DC 40
+#define PIN_LCD_CS 21
+#define PIN_LCD_BACKLIGHT 20
+#define PIN_BOOT_BUTTON 0
+#define PIN_PLUS 10
+#define PIN_MINUS 39
+#define PIN_POWER 2
+#define PIN_CHARGING 9
+#define PIN_BATTERY_ADC 8
+#define AUDIO_SAMPLE_RATE_IN 16000
+#define AUDIO_SAMPLE_RATE_OUT 24000
+#define PIN_MIC_WS 4
+#define PIN_MIC_BCLK 5
+#define PIN_MIC_DATA 6
+#define PIN_SPK_DATA 7
+#define PIN_SPK_BCLK 15
+#define PIN_SPK_WS 16

@@ -12,6 +12,7 @@ bool gb_apply_wake(gb_wake_t *wake, const char *mode, const char *name, unsigned
     gb_wake_t requested;
     if (!strcmp(name, "wn9_hiesp")) requested = GB_WAKE_HI;
     else if (!strcmp(name, "wn9_nihaoxiaozhi_tts")) requested = GB_WAKE_XIAOZHI;
+    else if (!strcmp(name, "local_template_v1")) requested = GB_WAKE_LOCAL;
     else return false;
     if (!(loaded & requested)) return false;
     *wake = requested;

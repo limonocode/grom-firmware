@@ -1,3 +1,6 @@
-idf_component_register(SRCS "captions.c" "controls.c" "emotion_map.c" "power_timers.c" "screen.c" "silence_guard.c" "ui.c" "voice.c" INCLUDE_DIRS "include" "../../boards/sp-esp32-s3-1.28-box")
+idf_component_register(SRCS "desk.c" "captions.c" "controls.c" "emotion_map.c" "power_timers.c" "screen.c" "silence_guard.c" "ui.c" "voice.c" INCLUDE_DIRS "include" "../../boards/${GB_BOARD}")
 include("${CMAKE_CURRENT_LIST_DIR}/profile.cmake")
 gb_profile(${COMPONENT_LIB})
+if(GB_BOARD STREQUAL "zhengchen-1.54tft-wifi")
+  target_compile_definitions(${COMPONENT_LIB} PUBLIC GB_ZHENGCHEN=1)
+endif()

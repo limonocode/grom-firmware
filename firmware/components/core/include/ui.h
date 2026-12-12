@@ -58,3 +58,16 @@ extern const char gb_setup_page[];
 #define GB_STANDBY_HINT "BOOT"
 #define GB_STANDBY_ABORT "SLEEP CANCELLED"
 #endif
+
+#ifndef GB_LABEL_LOCAL
+#define GB_LABEL_LOCAL "GROM"
+#define GB_LABEL_ARMED "WAKE ENABLED"
+#define GB_LABEL_LEARN "TEACH: + AND -"
+#define GB_LABEL_FIRST "SAY A PHRASE"
+#define GB_LABEL_SECOND "REPEAT IT"
+#define GB_LABEL_DONE "SAVED"
+#define GB_LABEL_FAIL "TRY AGAIN"
+#define GB_LABEL_OFF "BUTTON ONLY"
+#define GB_LABEL_VOLUME "VOLUME"
+#define GB_LABEL_TALK "TALK"
+#endif

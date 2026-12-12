@@ -175,8 +175,45 @@ static void captions(canvas p,const char *text,bool bottom)
     }
 }
 
+// Square ST7789 idle view. Clock, signal, progress marks and a pulsing
+// physical button hint. Conversation rendering remains exactly the same.
+static void desk(canvas p,const gb_screen_t *s)
+{
+    color accent=s->skin==GB_WEB2000 ? 0x80ff39 : s->skin==GB_WEB3010 ? 0xd2ff59 : 0x67edcd;
+    char line[36];
+    for (int y=0;y<240;y++) {
+        uint16_t bg=lcd(blend(0x10232f,0x040a13,y));
+        for (int x=0;x<240;x++) p[y*240+x]=bg;
+    }
+    label(p,GB_LABEL_LOCAL,81,28,2,72,accent);
+    snprintf(line,sizeof(line),"%02u.%02u",s->desk.day%100,s->desk.month%100);
+    label(p,line,159,28,2,70,0xdbeafa);
+    box(p,40,47,160,1,0x365364);
+    if (s->desk.info) {
+        snprintf(line,sizeof(line),"UP %02uH %02uM",s->desk.uptime/60,s->desk.uptime%60);
+        label(p,line,120,77,2,194,0xe6f8ff);
+        snprintf(line,sizeof(line),"%s %u%%",GB_LABEL_VOLUME,s->desk.volume);
+        label(p,line,120,108,2,195,accent);
+        label(p,"WI-FI / TLS",120,135,2,180,0xb7d3e2);
+    } else {
+        snprintf(line,sizeof(line),"%02u:%02u",s->desk.hour%24,s->desk.minute%60);
+        label(p,line,120,94,7,212,0xf2f9ff);
+        for (unsigned i=0;i<30;i++)
+            box(p,32+6*i,137,3,4,i<s->desk.minute/2 ? accent : 0x2d4756);
+    }
+    label(p,s->title,120,163,2,202,accent);
+    for (int y=-16;y<=16;y++) for (int x=-64;x<=64;x++) {
+        int d2=sq(x-clamp(x,-48,48))+y*y;
+        if (d2<=256) dot(p,120+x,201+y,d2>208 ? accent : 0x102431);
+    }
+    for (int y=-6;y<=6;y++) for (int x=-6;x<=6;x++)
+        if (x*x+y*y<=25) dot(p,76+x,201+y,s->desk.pulse ? accent : 0x27615d);
+    label(p,GB_LABEL_TALK,131,201,2,98,0xe6f8ff);
+}
+
 void gb_draw(canvas p,const gb_screen_t *s)
 {
+    if (s->face==GB_DESK) { desk(p,s); return; }
     memset(p,0,240*240*2);
     if (s->face==GB_STATUS) {
         label(p,s->title,120,s->detail[0]?83:120,2,208,0xe8f4ff);

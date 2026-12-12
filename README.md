@@ -1,12 +1,12 @@
 # Grom firmware
 
-Grom turns a SpotPear ESP32-S3 1.28-inch BOX into a voice companion with a round display. The board listens, plays replies and shows the words on screen. The companion project [grom-server](https://github.com/limonocode/grom-server) handles device registration, voice sessions and the dashboard. You can build the firmware, run the host tests and preview the display without a server or a board.
+Grom supports the round SpotPear ESP32-S3 1.28-inch BOX and the square [Zhengchen 1.54 desk assistant](docs/ZHENGCHEN.md). Both use the same voice protocol. The board listens, plays replies and shows the words on screen. The companion project [grom-server](https://github.com/limonocode/grom-server) handles device registration, voice sessions and the dashboard. You can build the firmware, run the host tests and preview the display without a server or a board.
 
-**Bench release.** This project targets a specific 16 MiB layout. Read [installation and recovery](docs/FLASHING.md) before connecting a board. The default ESP-IDF flash targets would overwrite the working installation.
+**Bench release.** Each profile requires its own 16 MiB partition layout. Read [installation and recovery](docs/FLASHING.md) before connecting a board. The default ESP-IDF flash targets would overwrite the working installation.
 
 ## What appears on the display
 
-When idle, the board shows only eyes. During a conversation it shows the latest recognized words above the eyes and the spoken reply below. A new turn clears the previous text. After a reply the captions remain visible for five seconds.
+When idle, the round board shows only eyes. The square board shows a clock or technical view. During a conversation it shows the latest recognized words above the eyes and the spoken reply below. A new turn clears the previous text. After a reply the captions remain visible for five seconds.
 
 ![Firmware renderer showing idle, listening and speaking from left to right, with Clouds, Internet 2000 and Internet 3010 from top to bottom](docs/skins/screens.png)
 
@@ -29,9 +29,9 @@ ctest --test-dir firmware/test/host/build --output-on-failure
 python3 firmware/tools/screens.py firmware/test/host/build/render firmware/build/screens
 ```
 
-Open `firmware/build/screens/screens.png` to see the rendered frames. With Node.js 18 or newer, a clean checkout runs 14 tests, including the setup page script. Without Node.js, CMake skips the page script test. Run the same CMake and CTest commands again after the ESP-IDF build to add four checks for the protocol, network, voice session and codec.
+Open `firmware/build/screens/screens.png` to see the rendered frames. With Node.js 18 or newer, a clean checkout runs 15 tests, including the setup page script. Without Node.js, CMake skips the page script test. Run the same CMake and CTest commands again after the ESP-IDF build to add four checks for the protocol, network, voice session and codec.
 
-## Build the English application
+## Build the English application for SpotPear
 
 Activate ESP-IDF 6.0.2. The first build resolves managed components from [the dependency lock](firmware/dependencies.lock). The default build uses English resources and the standard ESP-IDF certificate bundle.
 
@@ -51,7 +51,7 @@ Use a compatible instance of [grom-server](https://github.com/limonocode/grom-se
 2. Enter the six-digit pairing code in the server dashboard. A board with a valid saved ticket can reuse the same account.
 3. To add another network, hold BOOT for about four seconds. Rejoin the temporary network and choose **Network 2**. The first successful setup locks the server address. The board keeps its last working network until it loses connectivity. A server outage alone does not trigger a switch.
 
-## Conversation controls
+## SpotPear conversation controls
 
 Double-tap the display and wait for the eyes to open before speaking. During replies the board pauses microphone transmission. Double-tap to interrupt a reply or to end the session while listening. To try a quieter voice, say “Set the volume to 35 percent” with a compatible voice backend.
 

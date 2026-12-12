@@ -2,7 +2,11 @@
 
 **Do not use the generated ESP-IDF flash plan on an existing board.** The default project targets include the bootloader, partition table and initial OTA data. Even the generated application-only target points at the working first slot. The application in this project requires the spare second slot.
 
-## Check the board
+## Choose the hardware first
+
+For the square board, follow the [Zhengchen profile](ZHENGCHEN.md) including its own preflight arguments and offsets. All numeric addresses and commands below refer to the round **SpotPear** only. The backup, verification and recovery requirements apply to both.
+
+## Check the SpotPear board
 
 Use the [board profile](../firmware/boards/sp-esp32-s3-1.28-box/board_config.h) and [partition map](../firmware/partitions.csv) to identify the supported 16 MiB ESP32-S3 board. Check its current firmware, security policy, active slot and serial recovery path. Stop if anything is unknown. The read-only tool targets an original 2.4.2 application in `ota_0` and an unused `ota_1`. It intentionally rejects other states.
 

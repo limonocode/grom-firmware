@@ -29,7 +29,11 @@ typedef struct { char ssid[33], password[65]; } wifi_keys_t;
 typedef struct { char url[256], token[512]; } cached_t;
 _Static_assert(sizeof(gb_network_t)==290 && sizeof(wifi_keys_t)==98, "NVS layout");
 static wifi_keys_t profiles[2], candidate;
+#ifdef GB_OWNER_OTA
+static char initial_ota[sizeof(((gb_network_t *)0)->ota)]=GB_OWNER_OTA;
+#else
 static char initial_ota[sizeof(((gb_network_t *)0)->ota)];
+#endif
 static uint8_t count, preferred, current, target;
 static atomic_bool pending, stopped, lost_ip;
 static bool radio_started;
@@ -69,6 +73,29 @@ static bool valid_keys(const wifi_keys_t *keys)
            !keys->password[64] && strlen(keys->password)>=8;
 }
 
+#if defined(GB_IMPORT_LOCAL_WIFI) && defined(GB_OWNER_OTA)
+// An owner build can reuse a saved WPA profile from this same device.
+// Never import the old server, identity, token or any data from a host.
+static esp_err_t import_wifi(gb_network_t *net)
+{
+    nvs_handle_t previous;
+    if (nvs_open("wifi",NVS_READONLY,&previous)!=ESP_OK) return ESP_OK;
+    wifi_keys_t keys={0};
+    size_t name=sizeof(keys.ssid), pass=sizeof(keys.password);
+    bool ok=nvs_get_str(previous,"ssid",keys.ssid,&name)==ESP_OK &&
+            nvs_get_str(previous,"password",keys.password,&pass)==ESP_OK && valid_keys(&keys);
+    nvs_close(previous);
+    if (!ok) return ESP_OK;
+    memcpy(net,&keys,sizeof(keys));
+    strcpy(net->ota,initial_ota);
+    ESP_RETURN_ON_ERROR(nvs_set_blob(config,"profile",net,sizeof(*net)),TAG,"local profile");
+    ESP_RETURN_ON_ERROR(nvs_commit(config),TAG,"commit profile");
+    profiles[0]=keys;
+    count=1;
+    return ESP_OK;
+}
+#endif
+
 static esp_err_t load_profiles(gb_network_t *net)
 {
     count=0;
@@ -80,7 +107,12 @@ static esp_err_t load_profiles(gb_network_t *net)
         bytes=0;
         if (nvs_get_blob(config,"ticket",NULL,&bytes)!=ESP_ERR_NVS_NOT_FOUND) return ESP_FAIL;
         *net=(gb_network_t){0};
+#if defined(GB_IMPORT_LOCAL_WIFI) && defined(GB_OWNER_OTA)
+        if (!gb_ota_url(initial_ota)) return ESP_FAIL;
+        return import_wifi(net);
+#else
         return ESP_OK;
+#endif
     }
     if (err!=ESP_OK || bytes!=sizeof(*net) || net->ota[sizeof(net->ota)-1] ||
         !gb_ota_url(net->ota)) return ESP_FAIL;
@@ -127,12 +159,17 @@ static const char *parse_form(const char *body)
     cJSON *json=cJSON_ParseWithOpts(body,NULL,true);
     // A configured board accepts only Wi-Fi fields. Never expose or replace
     // its discovery endpoint, even if a client manually submits an extra field.
-    bool valid=cJSON_IsObject(json) && cJSON_GetArraySize(json)==(count ? 3 : 4) &&
+#ifdef GB_OWNER_OTA
+    const bool need_origin=false;
+#else
+    const bool need_origin=!count;
+#endif
+    bool valid=cJSON_IsObject(json) && cJSON_GetArraySize(json)==(need_origin ? 4 : 3) &&
                field(json,"slot",slot,sizeof(slot),1) &&
                (slot[0]=='1' || (slot[0]=='2' && count)) &&
                field(json,"ssid",keys.ssid,sizeof(keys.ssid),1) &&
                field(json,"password",keys.password,64,8) &&
-               (count || (field(json,"ota",initial_ota,sizeof(initial_ota),1) && gb_ota_url(initial_ota)));
+               (!need_origin || (field(json,"ota",initial_ota,sizeof(initial_ota),1) && gb_ota_url(initial_ota)));
     cJSON_Delete(json);
     if (!valid) return GB_PORTAL_CHECK;
     uint8_t index=slot[0]-'1';
@@ -186,7 +223,7 @@ void restore_preferences(gb_device_t *dev, bool audio_ready)
         if ((prefs>>8)<GB_SKIN_COUNT) dev->screen.skin=(gb_skin_t)(prefs>>8);
         wake=(uint8_t)prefs;
     } else if (nvs_get_u8(config,"wake",&wake)!=ESP_OK) return;
-    if (audio_ready && (!wake || ((wake==GB_WAKE_HI || wake==GB_WAKE_XIAOZHI) && (dev->models & wake))))
+    if (audio_ready && (!wake || ((wake==GB_WAKE_HI || wake==GB_WAKE_XIAOZHI || wake==GB_WAKE_LOCAL) && (dev->models & wake))))
         dev->wake=(gb_wake_t)wake;
 }
 
@@ -258,7 +295,7 @@ static int post(const char *url, const char *body, response_t *r)
 
 bool request_access(const gb_network_t *net, gb_access_t *access, gb_screen_t *screen, void (*pair_tick)(void))
 {
-    static const char *metadata="{\"language\":\"" GB_LANGUAGE "\",\"board\":{\"type\":\"" BOARD_NAME "\"},\"application\":{\"version\":\"0.1.0\"}}";
+    static const char *metadata="{\"language\":\"" GB_LANGUAGE "\",\"board\":{\"type\":\"" BOARD_NAME "\"},\"application\":{\"version\":\"0.2.0-alpha.1\"}}";
     if (post(net->ota,metadata,&result)!=200) return false;
     gb_activation_t type = gb_access_parse(access,result.body);
     if (type==GB_BIND) {
@@ -399,6 +436,7 @@ static const char *validate_candidate(const gb_network_t *net)
     if (time(NULL)<1700000000) return GB_CLOCK_FAILED;
     gb_network_t primary=*net;
     if (!count) strcpy(primary.ota,initial_ota);
+    if (!gb_ota_url(primary.ota)) return GB_HTTPS_FAILED;
     if (!test_endpoint(primary.ota) || !online) return GB_HTTPS_FAILED;
     if (target<count && !memcmp(&profiles[target],&candidate,sizeof(candidate))) return NULL;
     memcpy(&primary,&candidate,sizeof(candidate));

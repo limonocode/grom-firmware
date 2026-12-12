@@ -18,6 +18,8 @@ DEVICE = {"Device-Id": "c-test", "Client-Id": "c-client", "Protocol-Version": "1
 
 
 def exercise(client, proc):
+    profile = "zhengchen-1.54tft-wifi" if "square" in sys.argv else "sp-esp32-s3-1.28-box"
+    metadata = {"board": {"type": profile}}
     proc_hello = proc.stdout.readline()
     def board(message):
         proc.stdin.write(json.dumps(message) + "\n")
@@ -25,9 +27,9 @@ def exercise(client, proc):
         return json.loads(proc.stdout.readline())
 
     client.headers.update({"Origin": ORIGIN})
-    first = client.post(OTA, headers=DEVICE, json={}).json()
+    first = client.post(OTA, headers=DEVICE, json=metadata).json()
     assert board(first)["state"] == "bind"
-    assert client.post(OTA+"activate", headers=DEVICE, json={}).status_code == 202
+    assert client.post(OTA+"activate", headers=DEVICE, json=metadata).status_code == 202
     invite = client.app.state.store.invite("user")
     signup = client.post("/api/v1/auth/register", json={
         "name": "boardtester", "password": os.urandom(16).hex(), "invite": invite
@@ -36,11 +38,11 @@ def exercise(client, proc):
     bind = client.post("/api/v1/devices/bind", json={"code": first["activation"]["code"]})
     assert bind.status_code == 200
     ident = bind.json()["id"]
-    assert client.post(OTA+"activate", headers=DEVICE, json={}).status_code == 200
-    auth = client.post(OTA, headers=DEVICE, json={}).json()
+    assert client.post(OTA+"activate", headers=DEVICE, json=metadata).status_code == 200
+    auth = client.post(OTA, headers=DEVICE, json=metadata).json()
     assert board(auth)["state"] == "ready"
-    assert board(client.post(OTA, headers=DEVICE, json={}).json())["state"] == "reuse"
-    headers = {**DEVICE, "Authorization": "Bearer " + auth["websocket"]["token"]}
+    assert board(client.post(OTA, headers=DEVICE, json=metadata).json())["state"] == "reuse"
+    headers = {**DEVICE, "X-Grom-Board": profile, "Authorization": "Bearer " + auth["websocket"]["token"]}
     with client.websocket_connect("/xiaozhi/v1/", headers=headers) as ws:
         ws.send_json(json.loads(proc_hello))
         ws.send_json(board(ws.receive_json()))   # hello -> listen
@@ -96,7 +98,7 @@ def exercise(client, proc):
 if __name__ == "__main__":
     config = Config(backend="mock", public_url=ORIGIN, master_key=os.urandom(32), idle_timeout_s=6)
     with TestClient(create_app(config), base_url=ORIGIN) as web:
-        with subprocess.Popen([sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as adapter:
+        with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as adapter:
             try:
                 exercise(web, adapter)
             finally:

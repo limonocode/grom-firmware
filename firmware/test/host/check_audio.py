@@ -10,7 +10,7 @@ if "dev->set_volume=audio_volume;" not in audio or "start_speaker(dev->volume)" 
     raise SystemExit("Missing speaker or MCP setup")
 report = audio[
     audio.index("enum {\n    SPEECH_STACK_BYTES") : audio.index(
-        "static esp_codec_dev_handle_t"
+        "#ifndef GB_ZHENGCHEN"
     )
 ]
 tasks = audio[audio.index("    if (xTaskCreate(") :]

@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from screens import render
+from preflight import BOX, PROJECTS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,6 +19,7 @@ def run(*cmd):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--board", choices=PROJECTS, default=BOX)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--overlay", type=Path, help="External UI pack, omitted for English")
     parser.add_argument("--language", default="en", help="Two-letter expected application language")
@@ -34,19 +36,19 @@ def main():
     overlay = args.overlay.resolve() if args.overlay else None
     if overlay and any(p.is_relative_to(ROOT.parent) for p in (overlay, output)):
         parser.error("Keep the private UI pack and its output outside the checkout")
-    profile = "black-" + language if overlay else "en"
+    profile = args.board + "-" + language
     target = ROOT / "build" / profile
     host = ROOT / "build" / ("tests-" + profile)
     flag = "-DGB_OVERLAY=" + str(overlay or "")
-    run("idf.py", "-B", target, "-DIDF_TARGET=esp32s3", flag,
+    run("idf.py", "-B", target, "-DIDF_TARGET=esp32s3", "-DGB_BOARD=" + args.board, flag,
         f"-DSDKCONFIG={target / 'sdkconfig'}", "build")
     run("cmake", "-S", "test/host", "-B", host, flag,
         f"-DPython3_EXECUTABLE={args.server_python.absolute() if args.server_python else sys.executable}",
         "-DGB_SERVER_TESTS=" + ("ON" if args.server_python else "OFF"))
     run("cmake", "--build", host, "-j", "4")
     run("ctest", "--test-dir", host, "--output-on-failure")
-    image = target / "grok_board.bin"
-    run(sys.executable, "tools/preflight.py", "--image", image, "--backup", args.backup.resolve(),
+    image = target / (PROJECTS[args.board] + ".bin")
+    run(sys.executable, "tools/preflight.py", "--board", args.board, "--image", image, "--backup", args.backup.resolve(),
         "--verify-copy", args.verify_copy.resolve())
     data = image.read_bytes()
     markers = (f"<html lang='{language}'>", f'{{"language":"{language}","board":')

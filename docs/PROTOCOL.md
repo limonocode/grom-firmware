@@ -39,3 +39,7 @@ The MCP method `self.audio_speaker.set_volume` accepts integers from 0 to 100. Z
 ```
 
 The [host protocol tests](../firmware/test/host/test_wire.c) run after ESP-IDF resolves cJSON. For the optional in-process gateway test with a separately installed server, see [firmware checks](FIRMWARE-STATUS.md#reproduce-the-checks).
+
+## Board identity and activation
+
+The optional OTA board.type and authenticated WebSocket X-Grom-Board values identify the physical profile. They provide configuration hints only. The server still checks the device ticket and owner. A square board supports local_template_v1 or button-only activation. The round profile uses compatible WakeNet presets or touch. The shared captions, speech transport and light and volume controls work across profiles. A learned template stays on the board.

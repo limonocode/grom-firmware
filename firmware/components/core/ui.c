@@ -24,7 +24,9 @@ const char gb_setup_page[] =
     "button=f.querySelector('button'),slot=f.elements.slot,ota=f.elements.ota;let count;"
     "fetch('/slots',{cache:'no-store'}).then(r=>r.json()).then(n=>{"
     "if(![0,1,2].includes(n))throw Error();count=n;slot.options[2].disabled=!n;"
+#ifndef GB_OWNER_OTA
     "ota.parentElement.hidden=ota.disabled=n!==0;"
+#endif
     "slot.value=['1','2',''][n];slot.disabled=button.disabled=false"
     "}).catch(()=>msg.textContent='" GB_PORTAL_OFFLINE "');"
     "f.onsubmit=async e=>{e.preventDefault();if(button.disabled||!slot.value)return;"

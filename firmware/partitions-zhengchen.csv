@@ -1,0 +1,9 @@
+# Existing 16 MiB layout with the 3 MiB assets extension. Never flash this table over another layout.
+# Name,    Type, SubType, Offset,   Size
+nvs,       data, nvs,     0x9000,   0x4000
+otadata,   data, ota,     0xd000,   0x2000
+phy_init,  data, phy,     0xf000,   0x1000
+model,     data, spiffs,  0x10000,  0xf0000
+ota_0,     app,  ota_0,   0x100000, 0x600000
+ota_1,     app,  ota_1,   0x700000, 0x600000
+assets,    data, spiffs,  0xd00000, 0x300000

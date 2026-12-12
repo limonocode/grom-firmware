@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 
-typedef enum { GB_WAKE_TOUCH=0, GB_WAKE_HI=1, GB_WAKE_XIAOZHI=2 } gb_wake_t;
+typedef enum { GB_WAKE_TOUCH=0, GB_WAKE_HI=1, GB_WAKE_XIAOZHI=2, GB_WAKE_LOCAL=4 } gb_wake_t;
 
 bool gb_apply_wake(gb_wake_t *wake, const char *mode, const char *name, unsigned loaded);
 void gb_stereo(int16_t *out, const int16_t *in, size_t count);

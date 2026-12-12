@@ -12,6 +12,9 @@
 #include "esp_opus_dec.h"
 #include "model_path.h"
 #include "power_timers.h"
+#ifdef GB_ZHENGCHEN
+#include "simplex.h"
+#endif
 #include <stdatomic.h>
 #include <string.h>
 
@@ -35,15 +38,22 @@ static void report_stack(const char *task, unsigned *frames)
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     }
 }
+#ifndef GB_ZHENGCHEN
 static esp_codec_dev_handle_t codec;
+#endif
 static const esp_afe_sr_iface_t *afe;
 static esp_afe_sr_data_t *pipeline;
 static void *encoder, *decoder;
 static QueueHandle_t mic, speaker;
 static atomic_uint epoch, phase, selected;
+#ifndef GB_ZHENGCHEN
 static gb_wake_t model_order[2];
+#else
+static atomic_uint last_output;
+#endif
 static int16_t *input;
 
+#ifndef GB_ZHENGCHEN
 static esp_err_t hardware(void)
 {
     i2c_master_bus_handle_t bus;
@@ -101,8 +111,26 @@ static srmodel_list_t *load_wake(void)
     return NULL;
 }
 
+#else
+static esp_err_t hardware(void) { return simplex_init(); }
+#endif
+
 static esp_err_t front_end(gb_device_t *dev)
 {
+#ifdef GB_ZHENGCHEN
+    // Separate I2S clocks have no hardware echo reference. Keep one mic
+    // channel and suppress playback locally instead of feeding a fake one.
+    afe_config_t *cfg=afe_config_init("M",NULL,AFE_TYPE_SR,AFE_MODE_LOW_COST);
+    if (!cfg) return ESP_ERR_NO_MEM;
+    cfg->memory_alloc_mode=AFE_MEMORY_ALLOC_MORE_PSRAM;
+    cfg->aec_init=cfg->wakenet_init=false;
+    cfg->vad_init=cfg->ns_init=true;
+    cfg->afe_ns_mode=AFE_NS_MODE_WEBRTC;
+    dev->models=GB_WAKE_LOCAL;
+    dev->wake=GB_WAKE_LOCAL;
+    const int channels=1;
+#else
+    const int channels=2;
     srmodel_list_t *models = load_wake();
     afe_config_t *cfg = afe_config_init("MR", models, AFE_TYPE_SR, AFE_MODE_LOW_COST);
     if (!cfg) return ESP_ERR_NO_MEM;
@@ -122,22 +150,31 @@ static esp_err_t front_end(gb_device_t *dev)
     }
     cfg->wakenet_init = n>0;
     dev->wake = model_order[0];
+#endif
     selected = dev->wake;
     afe = esp_afe_handle_from_config(cfg);
     if (afe) pipeline = afe->create_from_config(cfg);
     afe_config_free(cfg);
-    if (!pipeline || afe->get_feed_channel_num(pipeline)!=2) return ESP_FAIL;
-    input = calloc(afe->get_feed_chunksize(pipeline)*2, sizeof(int16_t));
+    if (!pipeline || afe->get_feed_channel_num(pipeline)!=channels) return ESP_FAIL;
+    input = calloc(afe->get_feed_chunksize(pipeline)*channels, sizeof(int16_t));
     return input ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
 static void capture(void *arg)
 {
+#ifdef GB_ZHENGCHEN
+    const int samples=afe->get_feed_chunksize(pipeline);
+    for (;;) {
+        if (simplex_read(input,samples)) afe->feed(pipeline,input);
+        else vTaskDelay(pdMS_TO_TICKS(40));
+    }
+#else
     const int bytes = afe->get_feed_chunksize(pipeline)*4;
     for (;;) {
         if (esp_codec_dev_read(codec, input, bytes)==ESP_OK) afe->feed(pipeline, input);
         else vTaskDelay(pdMS_TO_TICKS(40));
     }
+#endif
 }
 
 static void push(mic_event_t *event, mic_kind_t kind)
@@ -163,12 +200,21 @@ static void process(void *arg)
             esp_opus_enc_reset(encoder);
         }
         unsigned mode = atomic_load(&phase);
+#ifdef GB_ZHENGCHEN
+        unsigned last=atomic_load(&last_output);
+        bool tail=last && now_ms()-last<140;
+        if (keyword_feed(r->data,r->data_size/2,mode==GB_IDLE && !tail,
+                         selected==GB_WAKE_LOCAL)) push(&event,MIC_WAKE);
+        if (mode==GB_IDLE) continue;
+        if (tail) mode=GB_PLAY;
+#else
         if (mode == GB_IDLE) {
             int k = r->wakenet_model_index;
             if (r->wakeup_state == WAKENET_DETECTED && k>=1 && k<=2 && selected &&
                 model_order[k-1] == selected) push(&event, MIC_WAKE);
             continue;
         }
+#endif
         // Keep draining the AFE for echo cancellation. Never feed speaker audio
         // into Opus or generate a voice interrupt while playing a response.
         if (mode == GB_PLAY) {
@@ -200,10 +246,16 @@ static void process(void *arg)
 
 static int output_block(const int16_t *mono, size_t count)
 {
+#ifdef GB_ZHENGCHEN
+    int rc=simplex_write(mono,count);
+    if (rc==ESP_OK) atomic_store(&last_output,now_ms());
+    return rc;
+#else
     int16_t stereo[320];
     if (!count || count > 160) return ESP_ERR_INVALID_SIZE;
     gb_stereo(stereo,mono,count);
     return esp_codec_dev_write(codec,stereo,count*4);
+#endif
 }
 
 static int startup_tone(void)
@@ -231,6 +283,11 @@ static int startup_tone(void)
 static bool set_speaker(int volume, int *mute, int *gain)
 {
     if (volume<0 || volume>100) return false;
+#ifdef GB_ZHENGCHEN
+    *mute=volume==0;
+    *gain=volume;
+    return simplex_gain(volume);
+#else
     const int expected=volume ? 98+volume : 6;
     if (esp_codec_dev_set_out_vol(codec,volume)!=ESP_OK ||
         esp_codec_dev_read_reg(codec,0x32,gain)!=ESP_OK || *gain!=expected)
@@ -239,6 +296,7 @@ static bool set_speaker(int volume, int *mute, int *gain)
         esp_codec_dev_read_reg(codec,0x31,mute)!=ESP_OK) return false;
     *mute&=0x60;
     return *mute==(volume ? 0 : 0x60);
+#endif
 }
 
 bool audio_volume(int volume)
@@ -349,7 +407,11 @@ esp_err_t audio_init(gb_device_t *dev, QueueHandle_t events)
     enc.frame_duration = ESP_OPUS_ENC_FRAME_DURATION_60_MS;
     // Opus can decode the server's 24 kHz packets at the duplex codec's 16 kHz.
     esp_opus_dec_cfg_t dec = ESP_OPUS_DEC_CONFIG_DEFAULT();
+#ifdef GB_ZHENGCHEN
+    dec.sample_rate = AUDIO_SAMPLE_RATE_OUT;
+#else
     dec.sample_rate = AUDIO_SAMPLE_RATE_IN;
+#endif
     dec.channel = 1;
     dec.frame_duration = ESP_OPUS_DEC_FRAME_DURATION_60_MS;
     if (esp_opus_enc_open(&enc,sizeof(enc),&encoder)!=ESP_AUDIO_ERR_OK ||

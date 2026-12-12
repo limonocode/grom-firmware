@@ -1,4 +1,9 @@
 #include "board.h"
+#include "board_config.h"
+#ifdef GB_ZHENGCHEN
+#include "desk.h"
+#include "simplex.h"
+#endif
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -44,13 +49,22 @@ static void backlight(gb_usage_t usage)
 {
     static int previous=-1;
     unsigned idle_s=(now_ms()-last_active)/1000;
+#ifdef GB_ZHENGCHEN
+    (void)idle_s;
+    (void)usage;
+    int brightness=gb_desk_level(dev.brightness);
+#else
     int brightness=gb_display_level(dev.brightness,idle_s,usage);
+#endif
     if (brightness!=previous) panel_brightness(brightness);
     previous=brightness;
 }
 
 static void face(gb_face_t mode)
 {
+#ifdef GB_ZHENGCHEN
+    if (mode==GB_RESTING) mode=GB_DESK;
+#endif
     dev.screen.face=mode;
     dev.screen.frame=0;
     if (mode!=GB_SPEAKING_FACE) dev.screen.emotion=0;
@@ -153,7 +167,11 @@ static void toggle(void)
     opened=last_active;
     received_audio=0;
     char headers[768];
-    snprintf(headers,sizeof(headers),"Authorization: Bearer %s\r\nDevice-Id: %s\r\n"
+    snprintf(headers,sizeof(headers),
+#ifdef BOARD_NAME
+             "X-Grom-Board: " BOARD_NAME "\r\n"
+#endif
+             "Authorization: Bearer %s\r\nDevice-Id: %s\r\n"
              "Client-Id: %s\r\nProtocol-Version: 1\r\n",ticket.token,gb_device_id,gb_client_id);
     esp_websocket_client_config_t ws={.uri=ticket.url,.headers=headers,
         .disable_auto_reconnect=true,.network_timeout_ms=7000,
@@ -259,10 +277,61 @@ static void next_skin(void)
     }
 }
 
+#ifdef GB_ZHENGCHEN
+static bool info;
+static void desk_update(uint32_t now)
+{
+    static uint32_t previous;
+    static int last=-1;
+    if (dev.screen.face!=GB_DESK) return;
+    int state=keyword_state();
+    if (!redraw && state==last && now-previous<500) return;
+    previous=now;
+    last=state;
+    const char *titles[]={GB_LABEL_LEARN,GB_LABEL_ARMED,GB_LABEL_FIRST,
+        GB_LABEL_SECOND,GB_LABEL_DONE,GB_LABEL_FAIL,GB_LABEL_OFF};
+    time_t local=time(NULL)+ticket.zone_minutes*60;
+    struct tm tm;
+    if (!gmtime_r(&local,&tm)) return;
+    dev.screen.desk.hour=tm.tm_hour;
+    dev.screen.desk.minute=tm.tm_min;
+    dev.screen.desk.month=tm.tm_mon+1;
+    dev.screen.desk.day=tm.tm_mday;
+    dev.screen.desk.info=info;
+    dev.screen.desk.uptime=now/60000;
+    dev.screen.desk.volume=dev.volume;
+    dev.screen.desk.pulse=(now/500)%2;
+    snprintf(dev.screen.title,sizeof(dev.screen.title),"%s",titles[state]);
+    redraw=true;
+}
+
+static void desk_control(gb_gesture_t gesture)
+{
+    if (gesture==GB_LOUDER || gesture==GB_QUIETER) {
+        int v=gb_volume_step(dev.volume,gesture==GB_LOUDER ? 1 : -1);
+        if (audio_volume(v)) dev.volume=v;
+    } else if (call.phase==GB_IDLE) {
+        if (gesture==GB_TOGGLE_INFO) info=!info;
+        if (gesture==GB_LEARN || gesture==GB_FORGET) {
+            if (gesture==GB_LEARN && dev.wake!=GB_WAKE_LOCAL) {
+                if (!save_preferences(GB_WAKE_LOCAL,dev.screen.skin)) return;
+                dev.wake=GB_WAKE_LOCAL;
+                audio_update(&call,dev.wake);
+            }
+            keyword_command(gesture==GB_FORGET);
+        }
+    }
+    if (gesture!=GB_IGNORE) redraw=true;
+}
+#endif
+
 static void power(void)
 {
     static uint32_t animated, painted;
     uint32_t now=now_ms();
+#ifdef GB_ZHENGCHEN
+    desk_update(now);
+#endif
     if (gb_caption_tick(&dev.screen.captions,now)) redraw=true;
     if (dev.screen.face==GB_SPEAKING_FACE && now-animated>=220 &&
         !uxQueueMessagesWaiting(inbox) && !uxQueueMessagesWaiting(mic)) {
@@ -363,10 +432,11 @@ void app_main(void)
 {
     const esp_partition_t *running=esp_ota_get_running_partition();
     if (!running || running->subtype!=ESP_PARTITION_SUBTYPE_APP_OTA_1 ||
-        running->address!=0x410000 || running->size!=0x3f0000) {
+        running->address!=GB_SLOT_ADDRESS || running->size!=GB_SLOT_SIZE) {
         ESP_LOGE("board","Unexpected app slot. Stopping before setup.");
         return;
     }
+    ESP_LOGI("board","Grom profile %s",BOARD_NAME);
     ESP_ERROR_CHECK(panel_init());
     title(GB_STARTING);
     static gb_network_t net;
@@ -389,6 +459,9 @@ void app_main(void)
         return;
     }
     restore_preferences(&dev,true);
+#ifdef GB_ZHENGCHEN
+    ESP_LOGI("board","desk ready, zone=%d", ticket.zone_minutes);
+#endif
     audio_update(&call,dev.wake);
     last_active=now_ms();
     face(GB_RESTING);
@@ -418,6 +491,9 @@ void app_main(void)
             request_setup();
         }
         if (gesture!=GB_IGNORE) last_active=now_ms();
+#ifdef GB_ZHENGCHEN
+        desk_control(gesture);
+#endif
         if (gesture==GB_TOGGLE_CHAT && !lost) toggle();
         if (gesture==GB_NEXT_SKIN) next_skin();
         if (gesture==GB_STANDBY && call.phase==GB_IDLE) {

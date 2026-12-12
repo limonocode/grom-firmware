@@ -10,7 +10,7 @@ assert "gb_charge(" not in board and "esp_deep_sleep_start" not in board
 assert 'BOX RTC3 configured high, reset=%d' in board and 'esp_reset_reason()' in board
 assert board.count("PIN_CHARGING") == 2
 assert board.index("box_power_init(), TAG") < board.index("power_monitor_init();")
-monitor = board[board.index("static adc_oneshot_unit_handle_t meter;"):board.index("gb_gesture_t read_controls(")]
+monitor = "#define BATTERY_CHANNEL ADC_CHANNEL_0\n" + board[board.index("static adc_oneshot_unit_handle_t meter;"):board.index("gb_gesture_t read_controls(")]
 
 stubs = r"""
 #include <assert.h>

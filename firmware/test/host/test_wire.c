@@ -101,5 +101,10 @@ int main(void)
     CHECK(dev.volume==35 && hardware_level==35 && level_calls==5);
     CHECK(!strcmp(gb_skin_name(dev.screen.skin),"web2000"));
     CHECK(strstr(GB_HELLO,"\"skin\":true"));
+    dev.models=GB_WAKE_LOCAL;
+    CHECK(gb_message(&dev,"{\"type\":\"settings\",\"wake\":{\"mode\":\"preset\",\"model\":\"local_template_v1\"}}",reply,sizeof(reply))==GB_CHANGED);
+    CHECK(dev.wake==GB_WAKE_LOCAL && strstr(reply,"\"ok\":true"));
+    CHECK(gb_message(&dev,"{\"type\":\"settings\",\"wake\":{\"mode\":\"preset\",\"model\":\"wn9_hiesp\"}}",reply,sizeof(reply))==GB_NONE);
+    CHECK(dev.wake==GB_WAKE_LOCAL && strstr(reply,"\"ok\":false"));
     DONE();
 }

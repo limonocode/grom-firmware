@@ -27,3 +27,5 @@
 #define PIN_TP_INT 12
 #define PIN_BATTERY_ADC 1
 #define PIN_CHARGING 41
+#define GB_SLOT_ADDRESS 0x410000
+#define GB_SLOT_SIZE 0x3f0000

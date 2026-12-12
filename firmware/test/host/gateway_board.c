@@ -4,9 +4,10 @@
 #include <stdio.h>
 #include <string.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
     gb_device_t dev = {.models=GB_WAKE_XIAOZHI};
+    if (argc>1 && strcmp(argv[1],"square")==0) dev.models=GB_WAKE_LOCAL;
     char input[32770], reply[2048];
     setvbuf(stdout,NULL,_IOLBF,0);
     puts(GB_HELLO);

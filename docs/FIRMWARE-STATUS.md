@@ -1,5 +1,7 @@
 # SpotPear firmware bench status
 
+For the square display see the [separate desk profile and acceptance limits](ZHENGCHEN.md).
+
 This page separates the host checks from hardware acceptance. Standalone tests run without a physical board or a server checkout. Read [installation and recovery](FLASHING.md) and [the device protocol](PROTOCOL.md) before any bench work.
 
 ## Local checks on 2026-12-13

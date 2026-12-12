@@ -11,6 +11,14 @@ int main(int argc, char **argv)
     if (!gb_skin_parse(argv[1],&screen.skin)) return 2;
     if (!strcmp(argv[2],"idle")) {
         screen.face=GB_RESTING;
+    } else if (!strcmp(argv[2],"clock") || !strcmp(argv[2],"info")) {
+        screen.face=GB_DESK;
+        screen.desk.hour=12; screen.desk.minute=34;
+        screen.desk.day=13; screen.desk.month=12;
+        screen.desk.volume=70; screen.desk.uptime=94;
+        screen.desk.info=!strcmp(argv[2],"info");
+        screen.desk.pulse=true;
+        strcpy(screen.title,GB_LABEL_ARMED);
     } else if (!strcmp(argv[2],"listen")) {
         screen.face=GB_LISTENING_FACE;
     } else if (!strcmp(argv[2],"speak")) {
