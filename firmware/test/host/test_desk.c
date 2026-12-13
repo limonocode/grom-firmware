@@ -34,15 +34,20 @@ static void keys(void) {
     CHECK(gb_volume_step(55,-1)==45 && gb_desk_level(0)==5 && gb_desk_level(40)==40);
 }
 
-static int pattern(int shift, bool reverse, kw_pattern_t *out) {
+static int pattern(int shift, bool reverse, int noise, kw_pattern_t *out) {
+    uint32_t seed=7351;
     kw_stream_t stream={0};
     int16_t pcm[KW_BLOCK]={0};
     int count=0;
     for (int i=0;i<60;i++) {
         int step=i/10;
         int freq=reverse ? 2250-600*step : 450+600*step;
-        for (int j=0;j<KW_BLOCK;j++)
-            pcm[j]=i>=40 ? 0 : (int16_t)(4000*sin((freq+shift)*j*6.2831853/16000));
+        for (int j=0;j<KW_BLOCK;j++) {
+            seed=1664525u*seed+1013904223u;
+            int hiss=((int)(seed>>16)-32768)*noise/32768;
+            int speech=i>=40 ? 0 : (int)(4000*sin((freq+shift)*j*6.2831853/16000));
+            pcm[j]=(int16_t)(speech+hiss);
+        }
         count+=kw_feed(&stream,pcm,out);
     }
     return count;
@@ -51,10 +56,19 @@ static int pattern(int shift, bool reverse, kw_pattern_t *out) {
 static void wake(void) {
     kw_pair_t pair={0};
     kw_pattern_t sample={0};
-    CHECK(pattern(0,false,&pair.example[0])==1);
-    CHECK(pattern(3,false,&pair.example[1])==1);
-    CHECK(pattern(2,false,&sample)==1 && kw_matches(&pair,&sample));
-    CHECK(pattern(0,true,&sample)==1 && !kw_matches(&pair,&sample));
+    CHECK(pattern(0,false,0,&pair.example[0])==1);
+    CHECK(pattern(3,false,0,&pair.example[1])==1);
+    CHECK(pattern(2,false,0,&sample)==1 && kw_matches(&pair,&sample));
+    CHECK(pattern(0,true,0,&sample)==1 && !kw_matches(&pair,&sample));
+    // A continuous noise floor above the absolute trigger used to turn
+    // both the phrase and its trailing pause into one endless utterance.
+    CHECK(pattern(0,false,420,&sample)==1 && kw_matches(&pair,&sample));
+    CHECK(pattern(0,true,420,&sample)==1 && !kw_matches(&pair,&sample));
+    // Low-level variation alone is insufficient even if it is repeatable.
+    sample.frames=30;
+    for (int t=0;t<KW_STEPS;t++) for (int b=0;b<KW_BANDS;b++)
+        sample.contour[t][b]=b==0 ? 0 : t%2 ? -40 : -20;
+    CHECK(!kw_valid(&sample));
     kw_stream_t stream={0};
     int16_t frame[KW_BLOCK]={0};
     for (int i=0;i<200;i++) CHECK(!kw_feed(&stream,frame,&sample));

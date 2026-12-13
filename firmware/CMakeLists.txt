@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-set(PROJECT_VER "0.2.0-alpha.1")
+set(PROJECT_VER "0.2.0-alpha.2")
 set(GB_BOARD "sp-esp32-s3-1.28-box" CACHE STRING "Physical board profile")
 if(GB_BOARD STREQUAL "zhengchen-1.54tft-wifi")
     set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.zhengchen")

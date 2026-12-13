@@ -295,7 +295,7 @@ static int post(const char *url, const char *body, response_t *r)
 
 bool request_access(const gb_network_t *net, gb_access_t *access, gb_screen_t *screen, void (*pair_tick)(void))
 {
-    static const char *metadata="{\"language\":\"" GB_LANGUAGE "\",\"board\":{\"type\":\"" BOARD_NAME "\"},\"application\":{\"version\":\"0.2.0-alpha.1\"}}";
+    static const char *metadata="{\"language\":\"" GB_LANGUAGE "\",\"board\":{\"type\":\"" BOARD_NAME "\"},\"application\":{\"version\":\"0.2.0-alpha.2\"}}";
     if (post(net->ota,metadata,&result)!=200) return false;
     gb_activation_t type = gb_access_parse(access,result.body);
     if (type==GB_BIND) {

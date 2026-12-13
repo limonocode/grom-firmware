@@ -47,3 +47,9 @@ The square profile drives SPI3, separate mono I2S buses for 16 kHz input and 24 
 The team used the board definitions and public behavior in [XiaoZhi 2.4.2](https://github.com/78/xiaozhi-esp32/tree/v2.4.2/main/boards/zhengchen/1.54tft-wifi) as a hardware reference. Grom implements its own C board adapter, display, gesture logic, audio path and template matcher. The shared protocol retains XiaoZhi compatibility. ESP-IDF, ESP-SR, Opus, cJSON and other managed dependencies retain their respective licenses. No vendor application, model partition, owner configuration or device dump is distributed.
 
 The optional gateway tests use the matching Grom Server branch on PYTHONPATH with GB_SERVER_TESTS=ON. Both profiles exercise pairing, ticket reuse, settings, MCP, Opus and captions against a local test service. Hardware activation and live microphone recognition require a separate bench check.
+
+## Wake detector update in 0.2.0-alpha.2
+
+The detector rejects broadband hiss as a speech candidate and compares only the stronger portion of each spectral contour. The on-device representation stays unchanged. If a pair cannot be matched after updating, enroll again in the usual environment.
+
+The desk test now checks a deterministic pattern with a continuous noise floor and rejects a reversed pattern. A separate bench test with one synthetic voice showed a significant drop in recognition under heavy white noise. Neither test measures microphone performance in a room. BOOT remains available as a fallback. This revision uses the same server protocol as 0.2.0-alpha.1.

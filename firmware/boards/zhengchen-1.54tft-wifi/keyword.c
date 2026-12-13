@@ -59,14 +59,23 @@ bool kw_feed(kw_stream_t *s, const int16_t *pcm, kw_pattern_t *out)
     int total=0;
     for (int i=0;i<KW_BLOCK;i++) total+=pcm[i];
     int avg=total/KW_BLOCK;
-    unsigned magnitude=0;
+    unsigned magnitude=0, roughness=0;
     for (int i=0;i<KW_BLOCK;i++) {
         int diff=pcm[i]-avg;
+        if (i) {
+            int delta=pcm[i]-pcm[i-1];
+            roughness+=(unsigned)(delta<0 ? -delta : delta);
+        }
         magnitude+=(unsigned)(diff<0 ? -diff : diff);
     }
     float energy=(float)magnitude/KW_BLOCK;
     float threshold=fmaxf(130,3.2f*s->floor);
-    bool active=energy>(s->used ? threshold*0.68f : threshold);
+    // Estimate sample-to-sample variation without a second transform.
+    // Stationary hiss can exceed the energy threshold even in a pause.
+    // For uncorrelated noise the ratio approaches sqrt(2). Let these
+    // windows update the noise floor instead of extending an utterance.
+    bool correlated=10U*roughness < 12U*magnitude;
+    bool active=correlated && energy>(s->used ? threshold*0.68f : threshold);
     if (!s->used && !active) {
         s->floor+=0.08f*(energy-s->floor);
         return false;
@@ -100,6 +109,10 @@ bool kw_feed(kw_stream_t *s, const int16_t *pcm, kw_pattern_t *out)
     return complete;
 }
 
+// Keep saved contours compatible. Ignore weak bins at comparison time
+// because small changes in the ambient floor can dominate their dB error.
+static int audible(int level) { return level < -20 ? -20 : level; }
+
 bool kw_valid(const kw_pattern_t *p)
 {
     if (p->frames<17 || p->frames>KW_LIMIT-16) return false;
@@ -107,10 +120,10 @@ bool kw_valid(const kw_pattern_t *p)
     for (int t=0;t<KW_STEPS;t++) for (int b=0;b<KW_BANDS;b++) {
         int v=p->contour[t][b];
         if (v>0 || v < -40) return false;
-        int d=v-p->contour[0][b];
+        int d=audible(v)-audible(p->contour[0][b]);
         change+=d*d;
     }
-    return change>KW_STEPS*KW_BANDS*12;
+    return change>KW_STEPS*KW_BANDS*4;
 }
 
 static int lower(int a,int b) { return a<b ? a : b; }
@@ -130,13 +143,14 @@ int kw_distance(const kw_pattern_t *a, const kw_pattern_t *b)
             if (i-j>3 || j-i>3) { row[j]=INT_MAX/4; continue; }
             int cost=0;
             for (int k=0;k<KW_BANDS;k++) {
-                int d=a->contour[i-1][k]-b->contour[j-1][k];
+                int d=audible(a->contour[i-1][k])-audible(b->contour[j-1][k]);
                 cost+=d*d;
             }
             row[j]=cost+lower(prev[j-1],lower(prev[j],row[j-1])+KW_BANDS*6);
         }
     }
-    return rows[KW_STEPS%2][KW_STEPS]/(KW_STEPS*KW_BANDS);
+    // Quarter units retain precision after halving the compared dB range.
+    return 4*rows[KW_STEPS%2][KW_STEPS]/(KW_STEPS*KW_BANDS);
 }
 
 bool kw_matches(const kw_pair_t *pair, const kw_pattern_t *pattern)
@@ -146,6 +160,8 @@ bool kw_matches(const kw_pair_t *pair, const kw_pattern_t *pattern)
     // A repeatable pair gets a narrow tolerance. Bound the acceptance
     // radius for less consistent speakers and require both references.
     int spread=kw_distance(&pair->example[0],&pair->example[1]);
-    int radius=lower(35,5+spread/4);
+    // With weak bins suppressed, near-homophones can have similar costs.
+    // Keep a tight best-example bound even for a varied enrollment pair.
+    int radius=lower(17,3+spread/5);
     return spread<=70 && lower(a,b)<=radius && a+b<=2*radius+spread;
 }
