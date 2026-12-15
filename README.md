@@ -1,5 +1,7 @@
 # Grom firmware
 
+Both boards are available on the default branch. The current line includes the dual Wi-Fi/audio work and the Zhengchen display profile. Use [Grom Doctor](https://github.com/limonocode/grom-doctor) to check a local archive or application. For an existing Grok Bot chat, the [optional Desk build](https://github.com/limonocode/grom-desk/tree/main/firmware) adds an English USB interface, RAM-only pictures and task cards to the square board. Its live call and physical display tests are pending.
+
 Grom supports the round SpotPear ESP32-S3 1.28-inch BOX and the square [Zhengchen 1.54 desk assistant](docs/ZHENGCHEN.md). Both use the same voice protocol. The board listens, plays replies and shows the words on screen. The companion project [grom-server](https://github.com/limonocode/grom-server) handles device registration, voice sessions and the dashboard. You can build the firmware, run the host tests and preview the display without a server or a board.
 
 **Bench release.** Each profile requires its own 16 MiB partition layout. Read [installation and recovery](docs/FLASHING.md) before connecting a board. The default ESP-IDF flash targets would overwrite the working installation.
